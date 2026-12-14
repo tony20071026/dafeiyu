@@ -509,6 +509,40 @@ class MemberAliasPromptTests(unittest.TestCase):
             self.assertIn("某憨不憨 -> 某甲", client._system_prompt)
             self.assertNotIn("固定叫法", client._system_prompt)
 
+    def test_member_ids_are_added_to_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            data_dir = Path(temp)
+            (data_dir / "member_aliases.json").write_text(
+                '{"ids": {"OPENID1": "某甲", "OPENID2": "某乙"}}',
+                encoding="utf-8",
+            )
+            settings = Settings(
+                app_id="app", app_secret="secret", data_dir=data_dir
+            )
+            client = AIClient(settings, None)  # type: ignore[arg-type]
+            self.assertIn("QQ 用户 ID 与真名", client._system_prompt)
+            self.assertIn("OPENID1 -> 某甲", client._system_prompt)
+            self.assertIn("OPENID2 -> 某乙", client._system_prompt)
+
+    def test_load_member_ids_ignores_invalid_entries(self) -> None:
+        from utils.ai import load_member_ids
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "member_aliases.json"
+            path.write_text(
+                '{"ids": {"A1": "某甲", "": "某乙", "A2": "  ", "A3": 3}}',
+                encoding="utf-8",
+            )
+            self.assertEqual(load_member_ids(path), {"A1": "某甲"})
+
+    def test_missing_member_ids_is_fine(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            settings = Settings(
+                app_id="app", app_secret="secret", data_dir=Path(temp)
+            )
+            client = AIClient(settings, None)  # type: ignore[arg-type]
+            self.assertNotIn("QQ 用户 ID 与真名", client._system_prompt)
+
 
 class DisplayNamesTests(unittest.TestCase):
     def setUp(self) -> None:

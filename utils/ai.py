@@ -155,16 +155,54 @@ def load_call_as(path: Path) -> dict[str, list[str]]:
     return call_as
 
 
+def load_member_ids(path: Path) -> dict[str, str]:
+    """Read the local QQ user-id -> real-name map from ``member_aliases.json``.
+
+    The optional ``ids`` object maps a platform user id (group ``member_openid``
+    or C2C ``user_openid``) to the person's real name.  It is local-only and
+    never published.
+    """
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    raw = data.get("ids") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    member_ids: dict[str, str] = {}
+    for identifier, name in raw.items():
+        if not isinstance(identifier, str) or not isinstance(name, str):
+            continue
+        identifier = identifier.strip()
+        name = name.strip()
+        if identifier and name:
+            member_ids[identifier] = name
+    return member_ids
+
+
 def build_member_alias_directive(
     aliases: dict[str, str],
     call_as: dict[str, list[str]] | None = None,
+    member_ids: dict[str, str] | None = None,
 ) -> str:
     """Build the system-prompt block for names and preferred nicknames."""
 
     call_as = call_as or {}
-    if not aliases and not call_as:
+    member_ids = member_ids or {}
+    if not aliases and not call_as and not member_ids:
         return ""
     lines = ["【称呼】"]
+    if member_ids:
+        lines.append(
+            "- 下面是 QQ 用户 ID 与真名的对应；聊天记录里如果出现这些 ID，"
+            "按真名认人，不要当成不同的人："
+        )
+        for identifier, name in sorted(member_ids.items()):
+            lines.append(f"  · {identifier} -> {name}")
+        lines.append(
+            "- 聊天记录每行开头的名字已经是真名，直接按名字区分说话人。"
+        )
     if call_as:
         lines.append(
             "- 下面这些人有固定叫法：称呼或提到他们时只用这个叫法，"
@@ -178,6 +216,7 @@ def build_member_alias_directive(
             "复述别人的称呼、列举群成员时；全名只用来对上是哪个人。"
         )
     lines.append("- 称呼其他群友时优先使用已知真名，不要用网名或单字简称。")
+    lines.append("- 不要把真名自行缩短或改叫法；表里写什么就叫什么。")
     lines.append(
         "- 只有不知道真名、或对方明确要求用网名时，才使用网名；不要自行猜测。"
     )
@@ -316,7 +355,8 @@ class AIClient:
         alias_path = settings.data_dir / "member_aliases.json"
         aliases = load_member_aliases(alias_path)
         call_as = load_call_as(alias_path)
-        directive = build_member_alias_directive(aliases, call_as)
+        member_ids = load_member_ids(alias_path)
+        directive = build_member_alias_directive(aliases, call_as, member_ids)
         if directive:
             self._system_prompt = f"{self._system_prompt}\n\n{directive}"
         self._display_names = DisplayNames.build(aliases, call_as)

@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - compatibility with older websockets
 
 from config import Settings
 from handlers.message_handler import IncomingMessage, MessageHandler
+from utils.ai import load_member_aliases, load_member_ids
 from utils.api import QQApiClient, QQApiError
 from utils.auth import TokenManager
 from utils.text import clean_message_text, extract_mention_ids
@@ -275,6 +276,15 @@ class QQGatewayClient:
         self._member_names: dict[str, str] = {}
         self._member_names_file = settings.data_dir / "member_names.json"
         self._load_member_names()
+        # Local, git-ignored id -> real-name map.  This is what lets context
+        # lines say "梁苡嘉" instead of the QQ nickname on the event.
+        alias_path = settings.data_dir / "member_aliases.json"
+        self._canonical_ids = load_member_ids(alias_path)
+        self._alias_names = load_member_aliases(alias_path)
+        if self._canonical_ids:
+            LOGGER.info(
+                "已载入 %s 个 QQ ID -> 真名映射", len(self._canonical_ids)
+            )
         # The bot's own group openid is not exposed by the API.  It shows up as
         # ``<@!openid>`` inside full-mode messages, and the bot never appears as
         # an author, so an unknown leading mention can be learned as the bot.
@@ -335,6 +345,23 @@ class QQGatewayClient:
             os.replace(temp_file, self._member_names_file)
         except OSError:
             LOGGER.warning("保存群成员昵称缓存失败", exc_info=True)
+
+    def _display_name(self, identifier: str, fallback: str) -> str:
+        """Resolve a platform id or nickname to the configured real name."""
+
+        canonical = self._canonical_ids.get(identifier or "")
+        if canonical:
+            return canonical
+        if fallback and fallback != "QQ用户":
+            return self._alias_names.get(fallback, fallback)
+        return fallback
+
+    def _mention_names(self) -> dict[str, str]:
+        """Merge learned nicknames with the local canonical id map."""
+
+        names = dict(self._member_names)
+        names.update(self._canonical_ids)
+        return names
 
     def _load_bot_mentions(self) -> None:
         try:
@@ -648,6 +675,7 @@ class QQGatewayClient:
             or ""
         )
         sender_name = str(author.get("username") or "QQ用户")
+        display_name = self._display_name(sender_id, sender_name)
         if sender_id and sender_name and sender_name != "QQ用户":
             self._remember_member(sender_id, sender_name)
             member_openid = str(author.get("member_openid") or "")
@@ -666,7 +694,7 @@ class QQGatewayClient:
             raw_content,
             self._settings.bot_name,
             self._bot_id,
-            mention_names=self._member_names,
+            mention_names=self._mention_names(),
             bot_mention_ids=bot_mention_ids,
         )
         image_urls = _extract_image_urls(data)
@@ -679,6 +707,10 @@ class QQGatewayClient:
             quoted_image_urls,
             quoted_index,
         ) = _extract_quoted_message(data)
+        if quoted_author:
+            quoted_author = self._alias_names.get(
+                quoted_author, quoted_author
+            )
         elements = data.get("msg_elements")
         element_types = (
             [
@@ -732,7 +764,7 @@ class QQGatewayClient:
                 conversation_id=f"group:{group_openid}",
                 content=content,
                 sender_id=sender_id,
-                sender_name=sender_name,
+                sender_name=display_name,
                 timestamp=timestamp,
                 mentioned=mentioned,
                 image_urls=image_urls,
@@ -757,7 +789,7 @@ class QQGatewayClient:
                 conversation_id=f"c2c:{user_openid}",
                 content=content,
                 sender_id=sender_id,
-                sender_name=sender_name,
+                sender_name=display_name,
                 timestamp=timestamp,
                 mentioned=True,
                 image_urls=image_urls,
@@ -780,7 +812,7 @@ class QQGatewayClient:
                 conversation_id=f"channel:{channel_id}",
                 content=content,
                 sender_id=sender_id,
-                sender_name=sender_name,
+                sender_name=display_name,
                 timestamp=timestamp,
                 mentioned=True,
                 image_urls=image_urls,

@@ -963,6 +963,73 @@ class GatewayEventParsingTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(handler.messages[-1].content, "@落阳深处的布鲁斯 是谁？")
 
+    async def test_configured_ids_resolve_sender_and_quote_names(self) -> None:
+        from utils.gateway import QQGatewayClient
+
+        (self.data_dir / "member_aliases.json").write_text(
+            '{"aliases": {"某憨不憨": "某甲", "Tony1026": "某乙"},'
+            ' "ids": {"M1": "某甲", "TONY1": "某乙"}}',
+            encoding="utf-8",
+        )
+
+        class Handler:
+            def __init__(self) -> None:
+                self.messages = []
+
+            async def handle(self, message) -> None:
+                self.messages.append(message)
+
+        handler = Handler()
+        gateway = QQGatewayClient(
+            Settings(
+                app_id="test",
+                app_secret="test",
+                data_dir=self.data_dir,
+            ),
+            api=None,  # type: ignore[arg-type]
+            tokens=None,  # type: ignore[arg-type]
+            handler=handler,  # type: ignore[arg-type]
+        )
+        gateway._bot_id = "BOTID"
+        await gateway._handle_event(
+            "GROUP_MESSAGE_CREATE",
+            {
+                "id": "G-ID-1",
+                "group_openid": "GROUP",
+                "content": "我今晚来",
+                "author": {
+                    "id": "U1",
+                    "member_openid": "M1",
+                    "username": "某憨不憨",
+                    "bot": False,
+                },
+            },
+        )
+        await gateway._handle_event(
+            "GROUP_MESSAGE_CREATE",
+            {
+                "id": "G-ID-2",
+                "group_openid": "GROUP",
+                "content": "他刚才说什么",
+                "author": {
+                    "id": "U2",
+                    "member_openid": "TONY1",
+                    "username": "Tony1026",
+                    "bot": False,
+                },
+                "msg_elements": [
+                    {
+                        "message_type": 103,
+                        "author": {"username": "某憨不憨"},
+                        "content": "我今晚来",
+                    }
+                ],
+            },
+        )
+        self.assertEqual(handler.messages[0].sender_name, "某甲")
+        self.assertEqual(handler.messages[1].sender_name, "某乙")
+        self.assertEqual(handler.messages[1].quoted_author, "某甲")
+
     async def test_leading_unknown_mention_is_learned_as_bot(self) -> None:
         from utils.gateway import QQGatewayClient
 
