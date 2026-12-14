@@ -29,6 +29,7 @@ from utils.context_window import (
     normalize_context_size,
 )
 from utils.memes import MemeLibrary
+from utils.search import SearchClient, SearchError, SearchResult, render_results
 from utils.text import is_http_url, truncate_text
 from utils.web_fetch import WebFetcher, looks_like_image_url, render_pages
 
@@ -67,6 +68,30 @@ _MEME_QUESTION_MARKERS = (
     "explain",
 )
 _MEME_SAVE_PREFIXES = ("保存", "添加", "存为", "命名", "收藏")
+
+# Natural-language search triggers.  They must appear at the start of the
+# message so ordinary sentences like "我查了一下" do not spend money.
+_SEARCH_TRIGGERS = (
+    "帮我搜一下",
+    "帮我搜搜",
+    "帮我搜索",
+    "帮我查一下",
+    "帮我查查",
+    "帮我查一查",
+    "给我搜一下",
+    "给我查一下",
+    "搜索一下",
+    "搜一下",
+    "搜一搜",
+    "搜搜",
+    "搜索",
+    "查一下",
+    "查一查",
+    "查查",
+    "百度一下",
+    "谷歌一下",
+)
+_SEARCH_COMMANDS = {"/search", "/搜索", "/搜"}
 
 _MUTE_SECONDS = 600.0
 _MUTE_KEYWORDS = ("闭嘴", "别说话", "安静点", "安静一下", "消停点")
@@ -174,6 +199,7 @@ class MessageHandler:
         ai_client: AIClient | None = None,
         meme_library: MemeLibrary | None = None,
         web_fetcher: WebFetcher | None = None,
+        search_client: SearchClient | None = None,
     ) -> None:
         self._settings = settings
         self._api = api
@@ -181,6 +207,7 @@ class MessageHandler:
         self._ai = ai_client
         self._meme_library = meme_library
         self._web_fetcher = web_fetcher
+        self._search_client = search_client
         self._last_group_reply: dict[str, float] = {}
         self._last_meme_sent: dict[str, float] = {}
         self._group_silence: dict[str, int] = {}
@@ -450,6 +477,10 @@ class MessageHandler:
             await self._reply_text(message, self._help_text())
             return
 
+        if command in _SEARCH_COMMANDS:
+            await self._reply_with_search(message, argument)
+            return
+
         if command in {"/meme", "/表情包"}:
             alias = _meme_save_alias(argument)
             if alias is not None:
@@ -479,6 +510,19 @@ class MessageHandler:
         if is_http_url(normalized) and looks_like_image_url(normalized):
             await self._send_network_image(message, normalized)
             return
+
+        # "@大肥鱼 搜一下 …" works without remembering the slash command.
+        # Only messages actually addressed to the bot count, so normal group
+        # chatter that happens to contain "查查" never spends a search.
+        if self._search_client is not None and (
+            message.scene != "group"
+            or message.mentioned
+            or self._quotes_bot(message)
+        ):
+            query = _extract_search_query(normalized)
+            if query is not None:
+                await self._reply_with_search(message, query)
+                return
 
         # Group full-mode messages are noisy.  Unless the bot was explicitly
         # mentioned, ask the model whether this message is worth joining before
@@ -859,6 +903,8 @@ class MessageHandler:
             "/image <图片URL> 或 /img — 发送网络图片（也可直接发 .png/.jpg 等图片链接）\n"
             "直接发网页链接并 @ 我 — 大肥鱼能读网页正文\n"
             "直接发图片并 @ 我 — 大肥鱼能看图\n"
+            "/搜索 <关键词> — 联网搜索并总结，例如 /搜索 今天的科技新闻\n"
+            "@我 + 搜一下 <关键词> — 同上，不用打斜杠\n"
             "/context — 查看当前上下文窗口\n"
             f"/context 5000|1w|5w — 调整窗口（{context_options_label()}）\n"
             "/reset — 清空当前会话的聊天上下文\n"
@@ -901,6 +947,78 @@ class MessageHandler:
                 f"{context_size_label(old)} → {context_size_label(new)}。\n"
                 "之后的每条消息都会按新窗口裁剪后传入处理。",
             )
+
+    async def _reply_with_search(
+        self, message: IncomingMessage, query: str
+    ) -> None:
+        """Search the web, then let the chat model summarise the results."""
+
+        query = (query or "").strip()
+        if self._search_client is None:
+            await self._reply_text(message, "联网搜索还没开启。")
+            return
+        if not query:
+            await self._reply_text(
+                message,
+                "用法：/搜索 <关键词>\n例如：/搜索 今天的科技新闻",
+            )
+            return
+
+        LOGGER.info(
+            "联网搜索 | %s | %s", message.conversation_id, query[:80]
+        )
+        started = time.monotonic()
+        try:
+            results = await self._search_client.search(
+                query, original_question=message.content
+            )
+        except SearchError as exc:
+            LOGGER.warning(
+                "联网搜索失败 | %s | %s", message.conversation_id, exc
+            )
+            await self._reply_text(message, "搜索暂时不可用，稍后再试～")
+            return
+        LOGGER.info(
+            "联网搜索完成 | %s | 结果=%s | 耗时=%.2fs",
+            message.conversation_id,
+            len(results),
+            time.monotonic() - started,
+        )
+        if not results:
+            await self._reply_text(
+                message, f"没搜到「{query}」相关的结果，换个说法试试？"
+            )
+            return
+
+        block = render_results(
+            results, max_chars=self._settings.search_max_chars
+        )
+        if self._ai is None:
+            await self._reply_text(message, _search_fallback_text(results))
+            return
+
+        today = datetime.now().strftime("%Y-%m-%d")
+        instruction = (
+            f"今天是 {today}。下面是刚刚联网搜索到的资料，"
+            "最后一行是用户想搜的内容。\n"
+            "请结合资料回答：\n"
+            "- 只使用资料里出现的事实，不要编造；资料不足就直说没搜到；\n"
+            "- 用你平时的口吻简洁回答，不要开头就说“根据搜索结果”；\n"
+            "- 在结尾用“来源：”列出 1-3 条最相关的链接，只列资料里出现的链接。"
+        )
+        context_text = f"【搜索结果】\n{block}\n\n用户想搜的是：{query}"
+        try:
+            reply = await self._ai.chat(context_text, instruction=instruction)
+        except AIError as exc:
+            LOGGER.error("搜索回答生成失败: %s", exc)
+            await self._reply_text(message, _search_fallback_text(results))
+            return
+        LOGGER.info(
+            "搜索回答 | %s | %s",
+            message.conversation_id,
+            reply[:200].replace("\n", " "),
+        )
+        await self._send_ai_output(message, reply)
 
     async def _reply_with_ai(
         self, message: IncomingMessage, context_text: str
@@ -1351,6 +1469,36 @@ def _is_meme_request(text: str) -> bool:
     return any(
         _keyword_matches(lowered, verb) for verb in _MEME_REQUEST_VERBS
     )
+
+
+def _extract_search_query(text: str) -> str | None:
+    """Return the query after a leading search trigger, or ``None``.
+
+    ``"搜一下"`` alone returns ``""`` so the caller can show usage instead of
+    searching for an empty string.
+    """
+
+    text = (text or "").strip()
+    if not text:
+        return None
+    lowered = text.lower()
+    for trigger in sorted(_SEARCH_TRIGGERS, key=len, reverse=True):
+        if lowered.startswith(trigger):
+            return text[len(trigger):].lstrip(" ：:,，、")
+    return None
+
+
+def _search_fallback_text(
+    results: list[SearchResult], limit: int = 3
+) -> str:
+    """Plain result list used when the summarising model is unavailable."""
+
+    lines = ["搜到这些："]
+    for index, item in enumerate(results[:limit], 1):
+        lines.append(f"{index}. {item.title}")
+        if item.url:
+            lines.append(item.url)
+    return "\n".join(lines)
 
 
 def _meme_save_alias(argument: str) -> str | None:

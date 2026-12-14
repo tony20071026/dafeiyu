@@ -15,6 +15,7 @@ from handlers.message_handler import (
 from utils.ai import AIError, ImportanceDecision
 from utils.api import QQApiError
 from utils.context_window import ContextWindowManager
+from utils.search import SearchError, SearchResult
 from utils.web_fetch import WebPage
 
 
@@ -828,6 +829,192 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(ai.judge_calls, 0)
         self.assertEqual(self.api.texts[-1][2], "嗯哼")
+
+
+class SearchHandlerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        assets = self.root / "assets"
+        (assets / "memes").mkdir(parents=True)
+        self.settings = Settings(
+            app_id="test",
+            app_secret="test",
+            assets_dir=assets,
+            data_dir=self.root / "data",
+        )
+        self.contexts = ContextWindowManager(
+            self.root / "context.json", default_size=5_000
+        )
+        await self.contexts.load()
+        self.api = FakeApi()
+
+    async def asyncTearDown(self) -> None:
+        self.temp.cleanup()
+
+    def _handler(self, search, ai=None, **settings_overrides):
+        settings = self.settings
+        if settings_overrides:
+            settings = dataclasses.replace(settings, **settings_overrides)
+        return MessageHandler(
+            settings,
+            self.api,
+            self.contexts,
+            ai,
+            search_client=search,
+        )
+
+    async def test_command_searches_and_summarises(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[tuple[str, str]] = []
+
+            async def search(
+                self, query: str, *, original_question: str = "", count=None
+            ):
+                self.queries.append((query, original_question))
+                return [
+                    SearchResult(
+                        title="今天的新闻",
+                        url="https://example.com/news",
+                        summary="发生了一件大事。",
+                    )
+                ]
+
+        class FakeAI:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, str | None]] = []
+
+            async def chat(
+                self,
+                context_text: str,
+                *,
+                instruction: str | None = None,
+                images=(),
+                meme_catalog: str = "",
+            ) -> str:
+                self.calls.append((context_text, instruction))
+                return "今天的大事是……\n来源：https://example.com/news"
+
+        search = FakeSearch()
+        ai = FakeAI()
+        handler = self._handler(search, ai)
+
+        await handler.handle(_message("/搜索 今天的新闻", mentioned=True))
+
+        self.assertEqual(search.queries, [("今天的新闻", "/搜索 今天的新闻")])
+        context_text, instruction = ai.calls[0]
+        self.assertIn("今天的新闻", context_text)
+        self.assertIn("https://example.com/news", context_text)
+        self.assertIn("发生了一件大事", context_text)
+        self.assertIsNotNone(instruction)
+        self.assertIn("联网搜索", instruction)
+        self.assertIn("今天的大事是", self.api.texts[-1][2])
+
+    async def test_natural_language_trigger_when_addressed(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return [SearchResult(title="结果", url="https://example.com/1")]
+
+        class FakeAI:
+            async def chat(self, context_text: str, **kwargs) -> str:
+                return "搜到了"
+
+        search = FakeSearch()
+        handler = self._handler(search, FakeAI())
+
+        await handler.handle(_message("搜一下 今天的天气", mentioned=True))
+
+        self.assertEqual(search.queries, ["今天的天气"])
+        self.assertIn("搜到了", self.api.texts[-1][2])
+
+    async def test_unaddressed_group_chatter_does_not_search(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return []
+
+        class FakeAI:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            async def chat(self, context_text: str, **kwargs) -> str:
+                self.calls.append(context_text)
+                return "普通聊天"
+
+        search = FakeSearch()
+        ai = FakeAI()
+        handler = self._handler(search, ai, group_reply_judge=False)
+
+        await handler.handle(_message("搜一下 今天的天气"))
+
+        self.assertEqual(search.queries, [])
+        self.assertTrue(ai.calls)
+
+    async def test_empty_query_shows_usage(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return []
+
+        search = FakeSearch()
+        handler = self._handler(search)
+
+        await handler.handle(_message("/搜索", mentioned=True))
+
+        self.assertEqual(search.queries, [])
+        self.assertIn("用法", self.api.texts[-1][2])
+
+    async def test_search_error_is_reported(self) -> None:
+        class FakeSearch:
+            async def search(self, query: str, **kwargs):
+                raise SearchError("boom")
+
+        handler = self._handler(FakeSearch())
+
+        await handler.handle(_message("/搜索 新闻", mentioned=True))
+
+        self.assertIn("搜索暂时不可用", self.api.texts[-1][2])
+
+    async def test_no_results_is_reported(self) -> None:
+        class FakeSearch:
+            async def search(self, query: str, **kwargs):
+                return []
+
+        handler = self._handler(FakeSearch())
+
+        await handler.handle(_message("/搜索 不存在的东西", mentioned=True))
+
+        self.assertIn("没搜到", self.api.texts[-1][2])
+
+    async def test_ai_failure_falls_back_to_result_links(self) -> None:
+        class FakeSearch:
+            async def search(self, query: str, **kwargs):
+                return [
+                    SearchResult(
+                        title="结果", url="https://example.com/fallback"
+                    )
+                ]
+
+        class FakeAI:
+            async def chat(self, context_text: str, **kwargs) -> str:
+                raise AIError("boom")
+
+        handler = self._handler(FakeSearch(), FakeAI())
+
+        await handler.handle(_message("/搜索 新闻", mentioned=True))
+
+        self.assertIn("https://example.com/fallback", self.api.texts[-1][2])
 
 
 class GatewayEventParsingTests(unittest.IsolatedAsyncioTestCase):

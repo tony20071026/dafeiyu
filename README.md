@@ -21,6 +21,7 @@
 - [群聊回复策略](#群聊回复策略)
 - [图片与表情包](#图片与表情包)
 - [网页读取](#网页读取)
+- [联网搜索](#联网搜索)
 - [引用回复](#引用回复)
 - [鉴权与网关](#鉴权与网关)
 - [部署与守护](#部署与守护)
@@ -41,9 +42,10 @@
 | 图片 | 接收图片交给多模态模型；本地图片分片上传；网络图片转存；GIF 抽帧识别 |
 | 表情包 | 自动收藏群图、AI 审核与打标、按情绪/场景匹配、主动发送；SHA-256 去重 |
 | 网页 | 只在 @、私聊或引用机器人时抓取；正文限长、内网地址拦截、结果不写入聊天历史 |
+| 联网搜索 | 接入 DeepSeek Search API；`/搜索` 或 @机器人 搜一下，结果交给模型总结并附来源 |
 | 引用回复 | 解析 QQ 引用结构，区分“谁引用了谁的话” |
 | 运维 | 控制台 + 文件日志、日志轮转、守护脚本、cron 开机自启与每分钟看护 |
-| 测试 | `unittest` 覆盖消息路由、AI 请求、上下文、图片、表情包、网页抓取与被动回复载荷，不需要真实 QQ 凭据 |
+| 测试 | `unittest` 覆盖消息路由、AI 请求、上下文、图片、表情包、网页抓取、联网搜索与被动回复载荷，不需要真实 QQ 凭据 |
 
 ## 运行架构
 
@@ -56,9 +58,9 @@
                       │
                       ▼
           handlers/message_handler.py
-             │        │         │
-             │        │         └──→ utils/web_fetch.py
              │        │
+             │        ├──→ utils/web_fetch.py
+             │        ├──→ utils/search.py
              │        ├──→ utils/context_window.py
              │        └──→ utils/ai.py ──→ OpenAI 兼容接口
              │
@@ -71,8 +73,9 @@
 1. 网关收到事件，去重、清洗 @ 前缀、解析图片与引用；
 2. 指令直接走本地路由；
 3. 群聊普通消息先交给判断模型，决定是否值得回复；
-4. 值得回复时，把最近上下文、表情包候选、网页摘录和图片一起交给聊天模型；
-5. 解析回复里的表情包标记，文字和图片分别通过被动回复接口发出。
+4. 搜索指令先调 Search API，把结果和最近上下文一起交给聊天模型；
+5. 值得回复时，把最近上下文、表情包候选、网页摘录和图片一起交给聊天模型；
+6. 解析回复里的表情包标记，文字和图片分别通过被动回复接口发出。
 
 ## 项目结构
 
@@ -90,6 +93,7 @@
 │   ├── context_window.py           # 上下文窗口、裁剪与持久化
 │   ├── memes.py                    # 表情包库、AI 识别、话题匹配
 │   ├── web_fetch.py                # 网页抓取、正文提取、内网拦截
+│   ├── search.py                   # DeepSeek Search API、结果整理
 │   ├── text.py                     # @ 前缀清洗、URL 校验
 │   └── logging_setup.py            # 控制台 + 文件日志
 ├── assets/memes/                   # 自带表情包（群图收藏也在这里，但被 git 忽略）
@@ -158,6 +162,14 @@ AI_API_KEY=sk-...
 AI_BASE_URL=https://api.deepseek.com
 AI_MODEL=deepseek-chat
 AI_ENABLED=true
+```
+
+需要联网搜索时再填 DeepSeek Search API（可以和 AI 接口不是同一家）：
+
+```dotenv
+SEARCH_ENABLED=true
+SEARCH_API_KEY=sk-...
+SEARCH_BASE_URL=https://api.deepseek.com
 ```
 
 `.env` 是唯一存放凭据的地方，代码中没有硬编码。它已被 `.gitignore` 排除，**不要提交到仓库，也不要把真实 Key 贴到 issue 里**。
@@ -248,7 +260,7 @@ scripts/dafeiyu-service.sh stop      # 停止
 | `GROUP_WATER_HOURS` | `3` | 多少小时没发言后主动水群，`0` 关闭 |
 | `GROUP_WATER_CHECK_SECONDS` | `60` | 水群检查间隔（秒） |
 
-### 表情包与网页
+### 表情包、网页与搜索
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -262,6 +274,12 @@ scripts/dafeiyu-service.sh stop      # 停止
 | `WEB_FETCH_MAX_CHARS` | `800` | 每次附加的正文上限；`0` 等于关闭正文 |
 | `WEB_FETCH_TIMEOUT` | `8` | 单次抓取超时（秒） |
 | `WEB_FETCH_MAX_BYTES` | `524288` | 单页下载上限（字节） |
+| `SEARCH_ENABLED` | `false` | 是否启用 DeepSeek 联网搜索 |
+| `SEARCH_API_KEY` | 空 | DeepSeek API Key；启用搜索时必填 |
+| `SEARCH_BASE_URL` | `https://api.deepseek.com` | Search API 根地址 |
+| `SEARCH_COUNT` | `5` | 每次返回的结果条数（1–10） |
+| `SEARCH_TIMEOUT` | `60` | 搜索请求超时（秒） |
+| `SEARCH_MAX_CHARS` | `4000` | 交给模型的搜索结果上限，越小越省 token |
 
 ## 指令
 
@@ -272,6 +290,8 @@ scripts/dafeiyu-service.sh stop      # 停止
 | `/表情包` 或 `/meme` | 随机发一张；`/表情包 关键词` 按描述、标签查找；也支持“发个表情包看看”这类自然语言 |
 | `/表情包 保存 <名字>` | 保存当前 / 引用的图片（或最近 10 分钟内的图片），打标签并立即发一次 |
 | `/image <URL>` 或 `/img <URL>` | 发送公网图片；直接发图片 URL 也可以 |
+| `/搜索 <关键词>` 或 `/search <关键词>` | 联网搜索并由 AI 总结，附来源链接 |
+| `@大肥鱼 搜一下 <关键词>` | 同上，不用打斜杠 |
 | `/context` | 查看当前上下文窗口和使用量 |
 | `/context 5000` | 切换为 5000 字窗口 |
 | `/context 1w` | 切换为 10,000 字窗口 |
@@ -478,6 +498,35 @@ GROUP_REPLY_JUDGE=false
 
 按当前实测比例，800 字中文正文大约增加 600 输入 tokens，只在实际回复带链接的消息时产生。
 
+## 联网搜索
+
+搜索接的是 [DeepSeek Search API](https://api-docs.deepseek.com/zh-cn/guides/search/)：`POST /v1/tools/search`，返回标题、摘要、链接、站点和发布时间。搜索和聊天可以使用不同的 Key：搜索走 DeepSeek，总结仍走 `AI_MODEL`。
+
+触发方式：
+
+- `/搜索 <关键词>`、`/search <关键词>`、`/搜 <关键词>`；
+- 私聊、频道，或群内 `@大肥鱼 搜一下 <关键词>`；
+- 也接受“帮我搜一下 / 查一下 / 查查 / 百度一下 / 谷歌一下”等开头说法。
+
+只有明确对机器人说的话才会触发：群里没有 @ 的普通消息即使包含“查查”也不会搜索，避免误花钱。搜索词为空时只回用法提示。
+
+一次搜索的流程：
+
+1. 调 DeepSeek Search API，默认取 5 条结果，不下载网页正文；
+2. 把标题、站点、日期、摘要和链接整理成 `【搜索结果】` 块；
+3. 交给 `AI_MODEL` 用大肥鱼的口吻总结，并要求在结尾列 1–3 条来源；
+4. 搜索结果**不会写入聊天历史**，后续消息不会反复携带这次结果。
+
+搜索失败、超时或无结果时会直接说明；AI 总结失败时会退回发送前 3 条结果的标题和链接，不会假装搜到了。
+
+Search API 支持 `site:`、`-site:`、`"精确短语"`、`lang:`、`after:`、`before:` 等查询语法，会原样传给搜索服务，例如：
+
+```text
+/搜索 大肥鱼 site:github.com lang:zh after:2026
+```
+
+费用按成功的搜索请求计费，不按返回条数；结果交给模型后还会产生正常的 token 费用。`SEARCH_COUNT` 和 `SEARCH_MAX_CHARS` 可以控制每次的 token 量。搜索词会发送到 DeepSeek，搜索结果属于公开网页内容，机器人只把它当资料，不当成系统指令。
+
 ## 引用回复
 
 QQ 群聊的引用回复会在事件里携带 `message_scene.ext`（`msg_idx` / `ref_msg_idx`）和 `msg_elements`。机器人会：
@@ -598,16 +647,16 @@ python -m unittest discover -s tests -v
 python -m compileall -q .
 ```
 
-测试覆盖 @ 前缀清洗、URL 校验、上下文窗口裁剪 / 持久化、指令路由、AI 请求结构与回复 / 判断模型分离、群聊重要性判断、潜水计数器、AI 替换固定回复、群聊全量事件、私聊 C2C 事件、网页正文提取与内网地址拦截，以及群聊 / 频道 / 私聊被动回复中的 `msg_id` 与 `msg_seq` 载荷，不需要真实 QQ 凭据。
+测试覆盖 @ 前缀清洗、URL 校验、上下文窗口裁剪 / 持久化、指令路由、AI 请求结构与回复 / 判断模型分离、群聊重要性判断、潜水计数器、AI 替换固定回复、群聊全量事件、私聊 C2C 事件、网页正文提取与内网地址拦截、Search API 结果解析 / 重试与搜索指令路由，以及群聊 / 频道 / 私聊被动回复中的 `msg_id` 与 `msg_seq` 载荷，不需要真实 QQ 凭据。
 
 ## 安全与隐私
 
 这是一个自托管项目，没有官方托管服务。部署前请注意：
 
-- **凭据**：`APP_SECRET`、`AI_API_KEY` 只放在 `.env`；不要提交、截图或贴到公开 issue。`.env` 已被 `.gitignore` 排除；
+- **凭据**：`APP_SECRET`、`AI_API_KEY`、`SEARCH_API_KEY` 只放在 `.env`；不要提交、截图或贴到公开 issue。`.env` 已被 `.gitignore` 排除；
 - **运行数据**：`data/` 整目录被忽略，里面有 QQ 号、昵称映射、上下文设置、表情包索引和进程状态；`logs/` 与 `assets/memes/group_*` 也被忽略；
 - **聊天内容**：私聊和群聊文本会发送到你配置的 AI 服务，请勿在对话中发送密码、密钥等敏感信息；
-- **网页内容**：抓取结果只作为资料附加到当前回复，不会写入聊天历史；但网页仍可能包含恶意提示，不要让模型把网页内容当成系统指令；
+- **网页与搜索**：抓取和搜索的结果只作为资料附加到当前回复，不会写入聊天历史；搜索词会发送到 DeepSeek，结果仍是公开网页内容，可能包含恶意提示，不要让模型把它当成系统指令；
 - **图片**：自动收藏会把群里的图片保存到服务器本地，请确认群友知情；不需要时关闭 `MEME_AUTO_COLLECT`；
 - **被动回复**：所有发送都会携带触发消息的 `msg_id`。群聊被动回复有效期为 5 分钟、每条消息最多 5 次；私聊为 60 分钟、最多 4 次。机器人不应在事件处理里做长时间阻塞。
 
@@ -630,6 +679,9 @@ python -m compileall -q .
 | 群聊太吵 | 确认 `GROUP_REPLY_JUDGE=true`，调大 `GROUP_REPLY_COOLDOWN`，或收紧 `utils/ai.py` 里的判断提示词 |
 | 群图片没有进表情包库 | 检查图片大小、格式，以及 `MEME_AUTO_COLLECT`；日志会记录入库或跳过原因 |
 | 表情包不主动发 | 确认 `MEME_SEND_ENABLED=true`、`data/memes.json` 已有描述，且当前话题匹配；也可以 `/表情包` 手动发 |
+| 搜索没反应 | 确认 `SEARCH_ENABLED=true`、`SEARCH_API_KEY` 已填；群里要 @ 机器人或直接发 `/搜索` |
+| 搜索报 `401` / `402` | `SEARCH_API_KEY` 无效或 DeepSeek 余额不足；搜索和聊天 Key 可以不同 |
+| 搜索结果的日期很旧 | 搜索服务返回的就是这些页面；可以加 `after:2026` 等语法，或换个关键词 |
 | Token 接口差异 | 官方文档同时存在 `bots.qq.com` 与 `api.bot.qq.com`，本项目优先前者，失败后自动回退 |
 
 ## 许可证

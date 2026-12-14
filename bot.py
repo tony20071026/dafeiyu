@@ -22,6 +22,7 @@ from utils.context_window import ContextWindowManager
 from utils.gateway import QQGatewayClient
 from utils.logging_setup import setup_logging
 from utils.memes import MemeLibrary
+from utils.search import SearchClient
 from utils.web_fetch import WebFetcher
 
 LOGGER = logging.getLogger("dafeiyu")
@@ -76,6 +77,12 @@ def _read_check() -> int:
         f" / 主动发送 {'开' if settings.meme_send_enabled else '关'}"
         f" / 识别 {'开' if settings.meme_analyze else '关'}"
         f" / 上限 {settings.meme_max_files} 张"
+    )
+    print(
+        "  联网搜索    : "
+        f"{'开' if settings.search_enabled else '关'}"
+        f" / 每次 {settings.search_count} 条"
+        f" / Key {'已配置' if settings.search_api_key else '未配置'}"
     )
 
     dependency_errors: list[str] = []
@@ -209,6 +216,17 @@ async def _run(settings: Settings, stop_event: asyncio.Event) -> int:
         else:
             LOGGER.info("网页读取：关闭")
 
+        search_client: SearchClient | None = None
+        if settings.search_enabled and settings.search_api_key:
+            search_client = SearchClient(settings, session)
+            LOGGER.info(
+                "联网搜索：开启（%s，每次 %s 条；/搜索 或 @我 搜一下）",
+                settings.search_base_url,
+                settings.search_count,
+            )
+        else:
+            LOGGER.info("联网搜索：关闭")
+
         handler = MessageHandler(
             settings,
             api,
@@ -216,6 +234,7 @@ async def _run(settings: Settings, stop_event: asyncio.Event) -> int:
             ai_client,
             meme_library,
             web_fetcher,
+            search_client,
         )
         water_task: asyncio.Task[None] | None = None
         if settings.group_water_hours > 0:

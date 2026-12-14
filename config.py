@@ -155,6 +155,12 @@ class Settings:
     web_fetch_max_chars: int = 800
     web_fetch_timeout: float = 8.0
     web_fetch_max_bytes: int = 512 * 1024
+    search_enabled: bool = False
+    search_api_key: str = ""
+    search_base_url: str = "https://api.deepseek.com"
+    search_count: int = 5
+    search_timeout: float = 60.0
+    search_max_chars: int = 4_000
     fixed_replies_enabled: bool = True
     log_level: str = "INFO"
     log_dir: Path = field(default_factory=lambda: BASE_DIR / "logs")
@@ -240,6 +246,18 @@ class Settings:
             web_fetch_max_bytes=min(
                 4 * 1024 * 1024,
                 max(16 * 1024, _env_int("WEB_FETCH_MAX_BYTES", 512 * 1024)),
+            ),
+            search_enabled=_env_bool("SEARCH_ENABLED", False),
+            search_api_key=_env("SEARCH_API_KEY"),
+            search_base_url=(
+                _env("SEARCH_BASE_URL") or "https://api.deepseek.com"
+            ).rstrip("/"),
+            search_count=min(10, max(1, _env_int("SEARCH_COUNT", 5))),
+            search_timeout=min(
+                120.0, max(10.0, _env_float("SEARCH_TIMEOUT", 60.0))
+            ),
+            search_max_chars=min(
+                8_000, max(500, _env_int("SEARCH_MAX_CHARS", 4_000))
             ),
             fixed_replies_enabled=_env_bool("FIXED_REPLIES_ENABLED", True),
             log_level=_env("LOG_LEVEL", "INFO").upper() or "INFO",
