@@ -71,6 +71,7 @@ class AIClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("大白饭", captured["body"]["messages"][0]["content"])
         self.assertIn("tony1026", captured["body"]["messages"][0]["content"])
         self.assertIn("括号", captured["body"]["messages"][0]["content"])
+        self.assertIn("30 字以内", captured["body"]["messages"][1]["content"])
         self.assertIn("用户: 你好", captured["body"]["messages"][1]["content"])
 
     async def test_reasoning_effort_replaces_enable_thinking(self) -> None:
@@ -808,6 +809,8 @@ class GroupContextPromptTests(unittest.TestCase):
         client = AIClient(settings, None)  # type: ignore[arg-type]
         self.assertIn("不要复述", client._system_prompt)
         self.assertIn("小萝莉", client._system_prompt)
+        self.assertIn("30 字以内", client._system_prompt)
+        self.assertIn("特殊情况", client._system_prompt)
 
 
 class AIRetryTests(unittest.IsolatedAsyncioTestCase):
