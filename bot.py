@@ -83,6 +83,7 @@ def _read_check() -> int:
         "  联网搜索    : "
         f"{'开' if settings.search_enabled else '关'}"
         f" / 每次 {settings.search_count} 条"
+        f" / 自动判断 {'开' if settings.search_auto_decide else '关'}"
         f" / Key {'已配置' if settings.search_api_key else '未配置'}"
     )
 
@@ -222,9 +223,11 @@ async def _run(settings: Settings, stop_event: asyncio.Event) -> int:
         if settings.search_enabled and settings.search_api_key:
             search_client = SearchClient(settings, session)
             LOGGER.info(
-                "联网搜索：开启（%s，每次 %s 条；/搜索 或 @我 搜一下）",
+                "联网搜索：开启（%s，每次 %s 条；自动判断=%s；"
+                "/搜索 或 @我 搜一下）",
                 settings.search_base_url,
                 settings.search_count,
+                "开" if settings.search_auto_decide else "关",
             )
         else:
             LOGGER.info("联网搜索：关闭")

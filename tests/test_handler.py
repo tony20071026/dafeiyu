@@ -12,7 +12,7 @@ from handlers.message_handler import (
     MessageHandler,
     _is_meme_request,
 )
-from utils.ai import AIError, ImportanceDecision
+from utils.ai import AIError, ImportanceDecision, SearchDecision
 from utils.api import QQApiError
 from utils.context_window import ContextWindowManager
 from utils.search import SearchError, SearchResult
@@ -1015,6 +1015,191 @@ class SearchHandlerTests(unittest.IsolatedAsyncioTestCase):
         await handler.handle(_message("/搜索 新闻", mentioned=True))
 
         self.assertIn("https://example.com/fallback", self.api.texts[-1][2])
+
+    async def test_auto_decision_searches_when_needed(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return [
+                    SearchResult(
+                        title="科技新闻", url="https://example.com/news"
+                    )
+                ]
+
+        class FakeAI:
+            def __init__(self) -> None:
+                self.decisions: list[str] = []
+                self.chats: list[str] = []
+
+            async def decide_search(
+                self, context_text: str, message_text: str, *, sender_name=""
+            ) -> SearchDecision:
+                self.decisions.append(message_text)
+                return SearchDecision(True, "今天的科技新闻", "时效性")
+
+            async def chat(self, context_text: str, **kwargs) -> str:
+                self.chats.append(context_text)
+                return "今天的大事是……\n来源：https://example.com/news"
+
+        search = FakeSearch()
+        ai = FakeAI()
+        handler = self._handler(search, ai, search_auto_decide=True)
+
+        await handler.handle(_message("今天有什么科技新闻", mentioned=True))
+
+        self.assertEqual(search.queries, ["今天的科技新闻"])
+        self.assertEqual(ai.decisions, ["今天有什么科技新闻"])
+        self.assertIn("【搜索结果】", ai.chats[0])
+        self.assertIn("今天的大事是", self.api.texts[-1][2])
+
+    async def test_auto_decision_skips_search_when_not_needed(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return []
+
+        class FakeAI:
+            def __init__(self) -> None:
+                self.chats: list[str] = []
+
+            async def decide_search(self, *args, **kwargs) -> SearchDecision:
+                return SearchDecision(False, "", "纯闲聊")
+
+            async def chat(self, context_text: str, **kwargs) -> str:
+                self.chats.append(context_text)
+                return "那就随便聊聊"
+
+        search = FakeSearch()
+        ai = FakeAI()
+        handler = self._handler(search, ai, search_auto_decide=True)
+
+        await handler.handle(_message("今天好困啊", mentioned=True))
+
+        self.assertEqual(search.queries, [])
+        self.assertTrue(ai.chats)
+        self.assertIn("随便聊聊", self.api.texts[-1][2])
+
+    async def test_auto_decision_failure_falls_back_to_normal_reply(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return []
+
+        class FakeAI:
+            async def decide_search(self, *args, **kwargs) -> SearchDecision:
+                raise AIError("judge down")
+
+            async def chat(self, context_text: str, **kwargs) -> str:
+                return "照常回答"
+
+        search = FakeSearch()
+        handler = self._handler(search, FakeAI(), search_auto_decide=True)
+
+        await handler.handle(_message("今天有什么新闻", mentioned=True))
+
+        self.assertEqual(search.queries, [])
+        self.assertIn("照常回答", self.api.texts[-1][2])
+
+    async def test_auto_decision_missing_query_does_not_search(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return []
+
+        class FakeAI:
+            async def decide_search(self, *args, **kwargs) -> SearchDecision:
+                return SearchDecision(True, "", "模型忘了写关键词")
+
+            async def chat(self, context_text: str, **kwargs) -> str:
+                return "直接回答"
+
+        search = FakeSearch()
+        handler = self._handler(search, FakeAI(), search_auto_decide=True)
+
+        await handler.handle(_message("今天有什么新闻", mentioned=True))
+
+        self.assertEqual(search.queries, [])
+        self.assertIn("直接回答", self.api.texts[-1][2])
+
+    async def test_auto_decision_is_skipped_for_unimportant_chatter(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return []
+
+        class FakeAI:
+            def __init__(self) -> None:
+                self.decisions: list[str] = []
+
+            async def judge(self, *args, **kwargs) -> ImportanceDecision:
+                return ImportanceDecision(False, 10, "群友闲聊")
+
+            async def decide_search(self, *args, **kwargs) -> SearchDecision:
+                self.decisions.append("called")
+                return SearchDecision(True, "不该搜", "错误")
+
+            async def chat(self, context_text: str, **kwargs) -> str:
+                return "不该回复"
+
+        search = FakeSearch()
+        ai = FakeAI()
+        handler = self._handler(search, ai, search_auto_decide=True)
+
+        await handler.handle(_message("今天有什么科技新闻"))
+
+        self.assertEqual(ai.decisions, [])
+        self.assertEqual(search.queries, [])
+        self.assertEqual(self.api.texts, [])
+
+    async def test_auto_decision_runs_for_reply_worthy_group_message(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return [SearchResult(title="结果", url="https://example.com/1")]
+
+        class FakeAI:
+            def __init__(self) -> None:
+                self.decisions: list[str] = []
+
+            async def judge(self, *args, **kwargs) -> ImportanceDecision:
+                return ImportanceDecision(True, 85, "在问新闻")
+
+            async def decide_search(
+                self, context_text: str, message_text: str, *, sender_name=""
+            ) -> SearchDecision:
+                self.decisions.append(message_text)
+                return SearchDecision(True, "今天的科技新闻", "时效性")
+
+            async def chat(self, context_text: str, **kwargs) -> str:
+                return "搜到了"
+
+        search = FakeSearch()
+        ai = FakeAI()
+        handler = self._handler(search, ai, search_auto_decide=True)
+
+        await handler.handle(_message("今天有什么科技新闻"))
+
+        self.assertEqual(ai.decisions, ["今天有什么科技新闻"])
+        self.assertEqual(search.queries, ["今天的科技新闻"])
+        self.assertIn("搜到了", self.api.texts[-1][2])
 
 
 class GatewayEventParsingTests(unittest.IsolatedAsyncioTestCase):

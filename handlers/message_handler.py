@@ -559,6 +559,14 @@ class MessageHandler:
             await self._send_meme(message)
             return
 
+        # Let the judge model decide whether this reply needs fresh web data.
+        # Only messages that already passed the group-worth-replying filter get
+        # here, so ordinary chatter never pays for a search decision.
+        auto_query = await self._auto_search_query(message, context_text)
+        if auto_query:
+            await self._reply_with_search(message, auto_query)
+            return
+
         if self._ai is not None:
             await self._reply_with_ai(message, context_text)
             return
@@ -905,6 +913,7 @@ class MessageHandler:
             "直接发图片并 @ 我 — 大肥鱼能看图\n"
             "/搜索 <关键词> — 联网搜索并总结，例如 /搜索 今天的科技新闻\n"
             "@我 + 搜一下 <关键词> — 同上，不用打斜杠\n"
+            "需要最新信息时，大肥鱼也会自己判断要不要联网\n"
             "/context — 查看当前上下文窗口\n"
             f"/context 5000|1w|5w — 调整窗口（{context_options_label()}）\n"
             "/reset — 清空当前会话的聊天上下文\n"
@@ -947,6 +956,45 @@ class MessageHandler:
                 f"{context_size_label(old)} → {context_size_label(new)}。\n"
                 "之后的每条消息都会按新窗口裁剪后传入处理。",
             )
+
+    async def _auto_search_query(
+        self, message: IncomingMessage, context_text: str
+    ) -> str:
+        """Return a search query if the judge model says one is needed."""
+
+        if (
+            self._ai is None
+            or self._search_client is None
+            or not self._settings.search_auto_decide
+        ):
+            return ""
+        if message.image_urls or message.quoted_image_urls:
+            # The normal multimodal reply already sees the image; a search
+            # answer without it would be answering a different question.
+            return ""
+        text = (message.content or "").strip()
+        if not text:
+            return ""
+        try:
+            decision = await self._ai.decide_search(
+                context_text, text, sender_name=message.sender_name
+            )
+        except AIError as exc:
+            # The search judge is an optimisation, not a gate: if it fails,
+            # answer normally without spending search quota.
+            LOGGER.warning("联网搜索判断失败，按不搜索处理: %s", exc)
+            return ""
+        LOGGER.info(
+            "联网搜索判断 search=%s query=%s reason=%s | %s | %s",
+            decision.should_search,
+            decision.query or "-",
+            decision.reason or "-",
+            message.conversation_id,
+            text[:60].replace("\n", " "),
+        )
+        if not decision.should_search:
+            return ""
+        return decision.query
 
     async def _reply_with_search(
         self, message: IncomingMessage, query: str

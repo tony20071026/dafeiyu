@@ -13,7 +13,9 @@ from PIL import Image
 from config import Settings
 from utils.ai import (
     AIClient,
+    AIError,
     _parse_meme_caption,
+    _parse_search_decision,
     build_member_alias_directive,
 )
 
@@ -163,6 +165,67 @@ class AIClientTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIs(captured["body"]["enable_thinking"], False)
         self.assertNotIn("reasoning_effort", captured["body"])
+
+    async def test_search_decision_uses_judge_model_and_parses_query(self) -> None:
+        captured: dict = {}
+
+        async def handler(request: web.Request) -> web.Response:
+            captured["body"] = await request.json()
+            return web.json_response(
+                {
+                    "model": "judge-model",
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    '{"search": true, "query": "今天的科技新闻", '
+                                    '"reason": "时效性"}'
+                                )
+                            }
+                        }
+                    ],
+                }
+            )
+
+        app = web.Application()
+        app.router.add_post("/chat/completions", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        try:
+            settings = Settings(
+                app_id="app",
+                app_secret="secret",
+                ai_api_key="test-key",
+                ai_base_url=f"http://127.0.0.1:{port}",
+                ai_model="chat-model",
+                ai_judge_model="judge-model",
+                ai_enabled=True,
+                ai_timeout=5,
+                ai_enable_thinking=False,
+                ai_reasoning_effort="low",
+            )
+            async with aiohttp.ClientSession() as session:
+                client = AIClient(settings, session)
+                decision = await client.decide_search(
+                    "小明: 最近有什么新闻", "今天有什么科技新闻", sender_name="小明"
+                )
+        finally:
+            await runner.cleanup()
+
+        self.assertTrue(decision.should_search)
+        self.assertEqual(decision.query, "今天的科技新闻")
+        self.assertEqual(decision.reason, "时效性")
+        body = captured["body"]
+        self.assertEqual(body["model"], "judge-model")
+        self.assertEqual(body["temperature"], 0.0)
+        self.assertEqual(body["max_tokens"], 120)
+        self.assertIs(body["enable_thinking"], False)
+        self.assertNotIn("reasoning_effort", body)
+        self.assertIn("不需要搜索", body["messages"][0]["content"])
+        self.assertIn("发送者：小明", body["messages"][1]["content"])
 
     async def test_chat_with_images_sends_multimodal_content(self) -> None:
         captured: dict = {}
@@ -507,6 +570,42 @@ class AIClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("enable_thinking", body)
         self.assertIn("宁可少说", body["messages"][0]["content"])
         self.assertIn("发送者：小明", body["messages"][1]["content"])
+
+
+class SearchDecisionParserTests(unittest.TestCase):
+    def test_parses_search_query(self) -> None:
+        decision = _parse_search_decision(
+            '{"search": true, "query": "今天的科技新闻", "reason": "时效性"}'
+        )
+        self.assertTrue(decision.should_search)
+        self.assertEqual(decision.query, "今天的科技新闻")
+        self.assertEqual(decision.reason, "时效性")
+
+    def test_parses_fenced_json(self) -> None:
+        decision = _parse_search_decision(
+            "```json\n"
+            '{"search": false, "query": "", "reason": "群友闲聊"}\n'
+            "```"
+        )
+        self.assertFalse(decision.should_search)
+        self.assertEqual(decision.query, "")
+        self.assertEqual(decision.reason, "群友闲聊")
+
+    def test_missing_query_means_no_search(self) -> None:
+        decision = _parse_search_decision('{"search": true, "query": ""}')
+        self.assertFalse(decision.should_search)
+        self.assertEqual(decision.reason, "缺少搜索关键词")
+
+    def test_accepts_chinese_boolean(self) -> None:
+        decision = _parse_search_decision(
+            '{"search": "是", "query": "今天的天气"}'
+        )
+        self.assertTrue(decision.should_search)
+        self.assertEqual(decision.query, "今天的天气")
+
+    def test_invalid_output_raises(self) -> None:
+        with self.assertRaises(AIError):
+            _parse_search_decision("我觉得可以搜一下")
 
 
 class MemeCaptionParserTests(unittest.TestCase):

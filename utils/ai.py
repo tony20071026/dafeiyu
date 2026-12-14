@@ -10,6 +10,7 @@ import mimetypes
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 from urllib.parse import urlparse
@@ -47,6 +48,29 @@ JUDGE_SYSTEM_PROMPT = (
     "原则：宁可少说，不要抢话；拿不准就不回复。\n"
     "只输出一行 JSON，不要 markdown，不要解释：\n"
     '{"reply": true, "score": 80, "reason": "不超过20字"}'
+)
+
+
+SEARCH_DECISION_SYSTEM_PROMPT = (
+    "你是 QQ 群聊机器人“大肥鱼”的联网搜索判断器。你的任务不是聊天，"
+    "而是判断回答最后一条消息是否需要最新的外部信息。\n\n"
+    "需要搜索（search=true）：\n"
+    "1. 新闻、时事、赛事、天气、股价、汇率、价格、政策、版本发布、"
+    "产品参数等时效性内容；\n"
+    "2. 对方明确说“查一下 / 搜一下 / 最新 / 今天 / 现在 / 最近发生了什么”；\n"
+    "3. 需要具体数据、外部事实核验或可引用来源，而聊天记录里没有答案；\n"
+    "4. 提到的人、作品、事件或网络梗可能超出你的知识截止时间。\n\n"
+    "不需要搜索（search=false）：\n"
+    "1. 纯闲聊、情绪、玩笑、接梗、称呼、寒暄；\n"
+    "2. 让你表达观点、写文案、翻译、润色、写代码或解释通用概念；\n"
+    "3. 聊天记录里已经有答案，或问题只涉及群里的人和事；\n"
+    "4. 简单算术、常识、固定格式；\n"
+    "5. 拿不准时不要搜，先用已有知识回答。\n\n"
+    "search=true 时，query 要像用户会输入搜索引擎的关键词："
+    "保留人名、地名、作品名、时间范围，去掉“帮我搜一下”等口语，"
+    "不要超过 60 个字；search=false 时 query 留空。\n"
+    "只输出一行 JSON，不要 markdown，不要解释：\n"
+    '{"search": true, "query": "关键词", "reason": "不超过20字"}'
 )
 
 
@@ -339,6 +363,15 @@ class ImportanceDecision:
     reason: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class SearchDecision:
+    """Whether answering a message needs fresh web results."""
+
+    should_search: bool
+    query: str = ""
+    reason: str = ""
+
+
 class AIClient:
     """OpenAI-compatible chat-completions client with separate reply/judge models."""
 
@@ -561,6 +594,51 @@ class AIClient:
             purpose="群聊重要性判断",
         )
         return _parse_decision(raw)
+
+    async def decide_search(
+        self,
+        context_text: str,
+        message_text: str,
+        *,
+        sender_name: str = "",
+    ) -> SearchDecision:
+        """Ask the judge model whether this message needs a web search.
+
+        This is deliberately a separate, cheap call: most chat messages do not
+        need live information, and searching costs both money and latency.
+        """
+
+        if not self._settings.ai_api_key:
+            raise AIError("未配置 AI_API_KEY")
+
+        limit = self._settings.group_judge_context_chars
+        context_text = context_text.strip()
+        if limit > 0 and len(context_text) > limit:
+            context_text = context_text[-limit:]
+
+        who = f"发送者：{sender_name}\n" if sender_name else ""
+        messages = [
+            {"role": "system", "content": SEARCH_DECISION_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    f"今天是 {datetime.now().strftime('%Y-%m-%d')}。\n\n"
+                    "最近聊天记录：\n"
+                    f"{context_text or '（无）'}\n\n"
+                    "最后一条需要判断的消息：\n"
+                    f"{who}内容：{message_text.strip()}\n\n"
+                    "请判断回答这条消息是否需要联网搜索，只输出 JSON。"
+                ),
+            },
+        ]
+        raw = await self._complete(
+            messages,
+            model=self._settings.ai_judge_model,
+            max_tokens=120,
+            temperature=0.0,
+            purpose="联网搜索判断",
+        )
+        return _parse_search_decision(raw)
 
     async def _image_payloads(self, urls: Sequence[str]) -> tuple[list[str], int]:
         """Convert remote image URLs to data URIs so the model never has to
@@ -870,6 +948,57 @@ def _parse_decision(raw: str) -> ImportanceDecision:
     return ImportanceDecision(
         should_reply=should_reply,
         score=max(0, min(100, score_value)),
+        reason=reason,
+    )
+
+
+def _parse_search_decision(raw: str) -> SearchDecision:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:].strip()
+
+    data: Any = None
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(text[start : end + 1])
+        except ValueError:
+            data = None
+
+    if not isinstance(data, dict):
+        lowered = text.lower()
+        if '"search"' in lowered and "true" in lowered:
+            return SearchDecision(should_search=True, reason=text[:40])
+        if '"search"' in lowered and "false" in lowered:
+            return SearchDecision(should_search=False, reason=text[:40])
+        raise AIError(f"搜索判断结果无法解析: {raw[:200]}")
+
+    raw_search = data.get("search", data.get("should_search"))
+    if isinstance(raw_search, str):
+        should_search = raw_search.strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "是",
+            "需要",
+        }
+    else:
+        should_search = bool(raw_search)
+
+    query = " ".join(str(data.get("query") or "").split())[:128]
+    reason = str(data.get("reason") or "").strip()[:80]
+    if should_search and not query:
+        # An empty query would either search for nothing or accidentally send
+        # the whole message; treat it as "do not search" instead.
+        return SearchDecision(
+            should_search=False, reason=reason or "缺少搜索关键词"
+        )
+    return SearchDecision(
+        should_search=should_search,
+        query=query if should_search else "",
         reason=reason,
     )
 

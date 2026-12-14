@@ -162,6 +162,7 @@ class Settings:
     search_count: int = 5
     search_timeout: float = 60.0
     search_max_chars: int = 4_000
+    search_auto_decide: bool = False
     fixed_replies_enabled: bool = True
     log_level: str = "INFO"
     log_dir: Path = field(default_factory=lambda: BASE_DIR / "logs")
@@ -268,6 +269,7 @@ class Settings:
             search_max_chars=min(
                 8_000, max(500, _env_int("SEARCH_MAX_CHARS", 4_000))
             ),
+            search_auto_decide=_env_bool("SEARCH_AUTO_DECIDE", False),
             fixed_replies_enabled=_env_bool("FIXED_REPLIES_ENABLED", True),
             log_level=_env("LOG_LEVEL", "INFO").upper() or "INFO",
         )
