@@ -910,6 +910,7 @@ class SearchHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(instruction)
         self.assertIn("联网搜索", instruction)
         self.assertIn("30 字以内", instruction or "")
+        self.assertIn("隐私", instruction or "")
         self.assertIn("今天的大事是", self.api.texts[-1][2])
 
     async def test_natural_language_trigger_when_addressed(self) -> None:
@@ -1201,6 +1202,106 @@ class SearchHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ai.decisions, ["今天有什么科技新闻"])
         self.assertEqual(search.queries, ["今天的科技新闻"])
         self.assertIn("搜到了", self.api.texts[-1][2])
+
+    async def test_auto_search_skips_image_followup(self) -> None:
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return []
+
+        class FakeAI:
+            def __init__(self) -> None:
+                self.decisions: list[str] = []
+                self.images: list[tuple[str, ...]] = []
+
+            async def decide_search(
+                self, context_text: str, message_text: str, *, sender_name=""
+            ) -> SearchDecision:
+                self.decisions.append(message_text)
+                return SearchDecision(True, "调酒教程", "识别图片")
+
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
+                self.images.append(tuple(images))
+                return "图里是长岛冰茶配方"
+
+        search = FakeSearch()
+        ai = FakeAI()
+        handler = self._handler(search, ai, search_auto_decide=True)
+
+        await handler.handle(
+            _message(
+                "[图片]",
+                image_urls=("https://example.com/drink.jpg",),
+                mentioned=True,
+            )
+        )
+        await handler.handle(_message("这啥啊", mentioned=True))
+
+        self.assertEqual(ai.decisions, [])
+        self.assertEqual(search.queries, [])
+        self.assertEqual(len(ai.images), 2)
+        self.assertTrue(ai.images[1])
+        self.assertIn("长岛冰茶", self.api.texts[-1][2])
+
+    async def test_auto_search_blocks_member_name_in_query(self) -> None:
+        data_dir = self.settings.data_dir
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / "member_aliases.json").write_text(
+            '{"ids": {"U1": "梁苡嘉"}}', encoding="utf-8"
+        )
+
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return []
+
+        class FakeAI:
+            async def decide_search(
+                self, context_text: str, message_text: str, *, sender_name=""
+            ) -> SearchDecision:
+                return SearchDecision(True, "梁苡嘉 图片 这啥啊", "识别图片")
+
+            async def chat(self, context_text: str, **kwargs) -> str:
+                return "就是一张图啦"
+
+        search = FakeSearch()
+        handler = self._handler(search, FakeAI(), search_auto_decide=True)
+
+        await handler.handle(_message("这啥啊", mentioned=True))
+
+        self.assertEqual(search.queries, [])
+        self.assertIn("一张图", self.api.texts[-1][2])
+
+    async def test_explicit_search_of_member_name_is_refused(self) -> None:
+        data_dir = self.settings.data_dir
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / "member_aliases.json").write_text(
+            '{"ids": {"U1": "梁苡嘉"}}', encoding="utf-8"
+        )
+
+        class FakeSearch:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            async def search(self, query: str, **kwargs):
+                self.queries.append(query)
+                return []
+
+        search = FakeSearch()
+        handler = self._handler(search, None, search_auto_decide=False)
+
+        await handler.handle(_message("/搜索 梁苡嘉 的成绩", mentioned=True))
+
+        self.assertEqual(search.queries, [])
+        self.assertIn("隐私", self.api.texts[-1][2])
 
 
 class GatewayEventParsingTests(unittest.IsolatedAsyncioTestCase):

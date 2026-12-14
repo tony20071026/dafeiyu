@@ -65,9 +65,15 @@ SEARCH_DECISION_SYSTEM_PROMPT = (
     "2. 让你表达观点、写文案、翻译、润色、写代码或解释通用概念；\n"
     "3. 聊天记录里已经有答案，或问题只涉及群里的人和事；\n"
     "4. 简单算术、常识、固定格式；\n"
-    "5. 拿不准时不要搜，先用已有知识回答。\n\n"
+    "5. 图片内容、识别图片里的东西、“这啥啊 / 这是啥 / 这是谁”"
+    "这类问题；图片交给看图能力，不认识的人也不要去搜；\n"
+    "6. 拿不准时不要搜，先用已有知识回答。\n\n"
+    "隐私红线：绝对不要搜索群成员的真名、昵称、QQ 号、照片、学校、"
+    "成绩、联系方式、住址等个人信息；不要为了确认聊天里某个人是谁而搜索。"
+    "如果问题需要靠搜索来识别一个普通人，search=false。\n\n"
     "search=true 时，query 要像用户会输入搜索引擎的关键词："
-    "保留人名、地名、作品名、时间范围，去掉“帮我搜一下”等口语，"
+    "只保留问题必需的公众人物名、地名、作品名和时间范围，"
+    "去掉“帮我搜一下”等口语；不要包含聊天参与者的名字、昵称或 QQ ID，"
     "不要超过 60 个字；search=false 时 query 留空。\n"
     "只输出一行 JSON，不要 markdown，不要解释：\n"
     '{"search": true, "query": "关键词", "reason": "不超过20字"}'
@@ -203,6 +209,32 @@ def load_member_ids(path: Path) -> dict[str, str]:
         if identifier and name:
             member_ids[identifier] = name
     return member_ids
+
+
+def load_member_identities(path: Path) -> tuple[str, ...]:
+    """Return local real names and platform ids that must not be searched.
+
+    Search engines happily match a name against school results, competition
+    pages and social profiles.  The bot only needs these identifiers locally
+    to recognise speakers, never to look people up.
+    """
+
+    aliases = load_member_aliases(path)
+    call_as = load_call_as(path)
+    member_ids = load_member_ids(path)
+    values = {
+        *aliases.values(),
+        *call_as.keys(),
+        *member_ids.keys(),
+        *member_ids.values(),
+    }
+    names = {
+        value.strip()
+        for value in values
+        if isinstance(value, str) and len(value.strip()) >= 2
+    }
+    # Longest first so a full name is matched before any shorter overlap.
+    return tuple(sorted(names, key=len, reverse=True))
 
 
 def build_member_alias_directive(

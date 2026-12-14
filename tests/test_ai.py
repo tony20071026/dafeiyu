@@ -17,6 +17,7 @@ from utils.ai import (
     _parse_meme_caption,
     _parse_search_decision,
     build_member_alias_directive,
+    load_member_identities,
 )
 
 
@@ -226,6 +227,7 @@ class AIClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(body["enable_thinking"], False)
         self.assertNotIn("reasoning_effort", body)
         self.assertIn("不需要搜索", body["messages"][0]["content"])
+        self.assertIn("隐私红线", body["messages"][0]["content"])
         self.assertIn("发送者：小明", body["messages"][1]["content"])
 
     async def test_chat_with_images_sends_multimodal_content(self) -> None:
@@ -571,6 +573,28 @@ class AIClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("enable_thinking", body)
         self.assertIn("宁可少说", body["messages"][0]["content"])
         self.assertIn("发送者：小明", body["messages"][1]["content"])
+
+
+class MemberIdentityTests(unittest.TestCase):
+    def test_collects_real_names_and_platform_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "member_aliases.json"
+            path.write_text(
+                '{"aliases": {"小明": "李小明"}, '
+                '"call_as": {"王五": ["小五"]}, '
+                '"ids": {"OPENID1": "赵六"}}',
+                encoding="utf-8",
+            )
+            identities = load_member_identities(path)
+        self.assertEqual(
+            set(identities), {"李小明", "王五", "赵六", "OPENID1"}
+        )
+
+    def test_missing_file_is_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(
+                load_member_identities(Path(temp) / "nope.json"), ()
+            )
 
 
 class SearchDecisionParserTests(unittest.TestCase):

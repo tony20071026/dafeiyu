@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from config import Settings
-from utils.ai import AIClient, AIError
+from utils.ai import AIClient, AIError, load_member_identities
 from utils.api import (
     CHANNEL_IMAGE_SUFFIXES,
     GROUP_IMAGE_SUFFIXES,
@@ -119,11 +119,21 @@ _IMAGE_FOLLOWUP_KEYWORDS = (
     "画像",
     "这张图",
     "那张图",
+    "这图",
+    "这个图",
+    "什么图",
     "上图",
     "下图",
     "图中",
     "图里",
     "看图",
+    "这啥",
+    "这是啥",
+    "啥啊",
+    "这是什么东西",
+    "这什么东西",
+    "这是谁",
+    "这谁",
     "刚才的图",
     "刚发的图",
     "表情包",
@@ -208,6 +218,9 @@ class MessageHandler:
         self._meme_library = meme_library
         self._web_fetcher = web_fetcher
         self._search_client = search_client
+        self._member_identities = load_member_identities(
+            settings.data_dir / "member_aliases.json"
+        )
         self._last_group_reply: dict[str, float] = {}
         self._last_meme_sent: dict[str, float] = {}
         self._group_silence: dict[str, int] = {}
@@ -957,6 +970,22 @@ class MessageHandler:
                 "之后的每条消息都会按新窗口裁剪后传入处理。",
             )
 
+    def _references_recent_image(self, message: IncomingMessage) -> bool:
+        """Whether this message is about an image the bot can already see."""
+
+        if message.image_urls or message.quoted_image_urls:
+            return True
+        lowered = (message.content or "").lower()
+        if not any(keyword in lowered for keyword in _IMAGE_FOLLOWUP_KEYWORDS):
+            return False
+        return bool(self._latest_recent_images(message))
+
+    def _query_mentions_member(self, query: str) -> bool:
+        folded = (query or "").casefold()
+        return any(
+            name.casefold() in folded for name in self._member_identities
+        )
+
     async def _auto_search_query(
         self, message: IncomingMessage, context_text: str
     ) -> str:
@@ -968,7 +997,7 @@ class MessageHandler:
             or not self._settings.search_auto_decide
         ):
             return ""
-        if message.image_urls or message.quoted_image_urls:
+        if self._references_recent_image(message):
             # The normal multimodal reply already sees the image; a search
             # answer without it would be answering a different question.
             return ""
@@ -983,6 +1012,15 @@ class MessageHandler:
             # The search judge is an optimisation, not a gate: if it fails,
             # answer normally without spending search quota.
             LOGGER.warning("联网搜索判断失败，按不搜索处理: %s", exc)
+            return ""
+        if decision.should_search and self._query_mentions_member(
+            decision.query
+        ):
+            # Do not log the query here: it contains a member identity.
+            LOGGER.warning(
+                "自动搜索试图查询群成员身份，已阻止 | %s",
+                message.conversation_id,
+            )
             return ""
         LOGGER.info(
             "联网搜索判断 search=%s query=%s reason=%s | %s | %s",
@@ -1009,6 +1047,15 @@ class MessageHandler:
             await self._reply_text(
                 message,
                 "用法：/搜索 <关键词>\n例如：/搜索 今天的科技新闻",
+            )
+            return
+        if self._query_mentions_member(query):
+            # Never use a search engine to look up a group member's identity.
+            LOGGER.warning(
+                "搜索词包含群成员身份，已阻止 | %s", message.conversation_id
+            )
+            await self._reply_text(
+                message, "这个涉及群友隐私，我不搜啦～"
             )
             return
 
@@ -1053,6 +1100,8 @@ class MessageHandler:
             "- 只使用资料里出现的事实，不要编造；资料不足就直说没搜到；\n"
             "- 正文用你平时的口吻，先给 1-2 句结论（尽量 30 字以内），"
             "不要开头就说“根据搜索结果”；资料多时只挑最相关的，别逐条罗列；\n"
+            "- 如果资料涉及普通人的真实身份、学校、成绩、联系方式、住址等隐私，"
+            "不要复述，直接说没找到有用信息；不要用搜索结果去识别群友；\n"
             "- 在结尾用“来源：”列出 1-3 条最相关的链接，只列资料里出现的链接。"
         )
         context_text = f"【搜索结果】\n{block}\n\n用户想搜的是：{query}"
