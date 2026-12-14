@@ -909,7 +909,6 @@ class SearchHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("发生了一件大事", context_text)
         self.assertIsNotNone(instruction)
         self.assertIn("联网搜索", instruction)
-        self.assertIn("30 字以内", instruction or "")
         self.assertIn("隐私", instruction or "")
         self.assertIn("今天的大事是", self.api.texts[-1][2])
 

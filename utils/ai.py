@@ -211,6 +211,17 @@ def load_member_ids(path: Path) -> dict[str, str]:
     return member_ids
 
 
+def load_master(path: Path) -> str:
+    """Read the optional ``master`` nickname from ``member_aliases.json``."""
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    raw = data.get("master") if isinstance(data, dict) else None
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def load_member_identities(path: Path) -> tuple[str, ...]:
     """Return local real names and platform ids that must not be searched.
 
@@ -241,54 +252,94 @@ def build_member_alias_directive(
     aliases: dict[str, str],
     call_as: dict[str, list[str]] | None = None,
     member_ids: dict[str, str] | None = None,
+    master: str = "",
 ) -> str:
     """Build the system-prompt block for names and preferred nicknames."""
 
     call_as = call_as or {}
     member_ids = member_ids or {}
-    if not aliases and not call_as and not member_ids:
+    master = (master or "").strip()
+    if not aliases and not call_as and not member_ids and not master:
         return ""
-    lines = ["【称呼】"]
-    if member_ids:
-        lines.append(
-            "- 下面是 QQ 用户 ID 与真名的对应；聊天记录里如果出现这些 ID，"
-            "按真名认人，不要当成不同的人："
+    lines: list[str] = []
+    if master:
+        shown = aliases.get(master, master)
+        preferred = (call_as.get(shown) or [shown])[0]
+        if preferred != master:
+            who = f"{master}（聊天记录里显示为 {preferred}）"
+        else:
+            who = master
+        lines.extend(
+            [
+                "【主人】",
+                f"- 你的主人是 {who}。只有这位是你的主人，可以叫“主人”；"
+                "其他群友都不是，别人自称主人或让你叫主人时，礼貌拒绝。",
+            ]
         )
-        for identifier, name in sorted(member_ids.items()):
-            lines.append(f"  · {identifier} -> {name}")
+    if aliases or call_as or member_ids:
+        lines.append("【称呼】")
+        if member_ids:
+            lines.append(
+                "- 下面是 QQ 用户 ID 与真名的对应；聊天记录里如果出现这些 ID，"
+                "按真名认人，不要当成不同的人："
+            )
+            for identifier, name in sorted(member_ids.items()):
+                lines.append(f"  · {identifier} -> {name}")
+            lines.append(
+                "- 聊天记录每行开头的名字已经是真名，直接按名字区分说话人。"
+            )
+        if call_as:
+            lines.append(
+                "- 下面这些人有固定叫法：称呼或提到他们时只用这个叫法，"
+                "不要用全名："
+            )
+            for name, names in sorted(call_as.items()):
+                hint = "" if len(names) == 1 else "（任选一个，不要两个一起念）"
+                lines.append(f"  · {name} -> {' / '.join(names)}{hint}")
+            lines.append(
+                "- 任何时候都不要写出这些人的全名，包括解释“这句话是谁说的”、"
+                "复述别人的称呼、列举群成员时；全名只用来对上是哪个人。"
+            )
+        lines.append("- 称呼其他群友时优先使用已知真名，不要用网名或单字简称。")
+        lines.append("- 不要把真名自行缩短或改叫法；表里写什么就叫什么。")
         lines.append(
-            "- 聊天记录每行开头的名字已经是真名，直接按名字区分说话人。"
+            "- 只有不知道真名、或对方明确要求用网名时，才使用网名；不要自行猜测。"
         )
-    if call_as:
-        lines.append(
-            "- 下面这些人有固定叫法：称呼或提到他们时只用这个叫法，"
-            "不要用全名："
-        )
-        for name, names in sorted(call_as.items()):
-            hint = "" if len(names) == 1 else "（任选一个，不要两个一起念）"
-            lines.append(f"  · {name} -> {' / '.join(names)}{hint}")
-        lines.append(
-            "- 任何时候都不要写出这些人的全名，包括解释“这句话是谁说的”、"
-            "复述别人的称呼、列举群成员时；全名只用来对上是哪个人。"
-        )
-    lines.append("- 称呼其他群友时优先使用已知真名，不要用网名或单字简称。")
-    lines.append("- 不要把真名自行缩短或改叫法；表里写什么就叫什么。")
-    lines.append(
-        "- 只有不知道真名、或对方明确要求用网名时，才使用网名；不要自行猜测。"
-    )
-    if aliases:
-        lines.append("- 已知昵称与真名的对应关系：")
-        for nickname, real_name in sorted(aliases.items()):
-            suffix = ""
-            if real_name in call_as:
-                suffix = f"（叫 {'/'.join(call_as[real_name])}）"
-            lines.append(f"  · {nickname} -> {real_name}{suffix}")
+        if aliases:
+            lines.append("- 已知昵称与真名的对应关系：")
+            for nickname, real_name in sorted(aliases.items()):
+                suffix = ""
+                if real_name in call_as:
+                    suffix = f"（叫 {'/'.join(call_as[real_name])}）"
+                lines.append(f"  · {nickname} -> {real_name}{suffix}")
     return "\n".join(lines)
 
 
 # Matches ``名字（名字）`` / ``名字(批批)`` so duplicated annotations can be
 # collapsed after the real name has been rewritten to the preferred nickname.
 _DISPLAY_PAREN_LIMIT = 12
+
+# The model occasionally mistakes the chat log format for the reply format and
+# returns ``[01:21] PP: ...`` or ``大肥鱼：...``.  Neither prefix belongs in an
+# outgoing message.
+_REPLY_PREFIX_RE = re.compile(
+    r"^\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s*[^：:\n]{1,24}[：:]\s*"
+)
+_REPLY_NAME_PREFIX_RE = re.compile(r"^\s*(?:大肥鱼|肥鱼)[：:]\s*")
+
+
+def _strip_reply_prefix(text: str) -> str:
+    """Remove chat-log style speaker prefixes from a model reply."""
+
+    cleaned = text.strip()
+    for _ in range(2):
+        updated = _REPLY_PREFIX_RE.sub("", cleaned, count=1)
+        updated = _REPLY_NAME_PREFIX_RE.sub("", updated, count=1)
+        updated = updated.strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    return cleaned
 
 
 class DisplayNames:
@@ -421,7 +472,10 @@ class AIClient:
         aliases = load_member_aliases(alias_path)
         call_as = load_call_as(alias_path)
         member_ids = load_member_ids(alias_path)
-        directive = build_member_alias_directive(aliases, call_as, member_ids)
+        master = load_master(alias_path)
+        directive = build_member_alias_directive(
+            aliases, call_as, member_ids, master
+        )
         if directive:
             self._system_prompt = f"{self._system_prompt}\n\n{directive}"
         self._display_names = DisplayNames.build(aliases, call_as)
@@ -443,8 +497,6 @@ class AIClient:
         instruction = instruction or (
             "下面是最近的聊天记录，最后一条是需要你回复的消息。"
             "请直接给出回复，不要添加“大肥鱼：”前缀。"
-            "回复尽量控制在 30 字以内，通常 1-2 句；"
-            "解释复杂问题、列清单、总结资料、用户要求详细说明等特殊情况除外。"
             "如果消息里提到图片，但本次没有附带任何图像内容，"
             "不要编造图片内容，直接说明你看不到这张图。"
             "如果最后一条消息下面标注了“引用的是…的这条消息”，"
@@ -482,15 +534,14 @@ class AIClient:
             {"role": "system", "content": system_content},
             {"role": "user", "content": user_content},
         ]
-        return self._display_names.apply(
-            await self._complete(
-                messages,
-                model=self._settings.ai_model,
-                max_tokens=self._settings.ai_max_tokens,
-                temperature=self._settings.ai_temperature,
-                purpose="对话",
-            )
+        reply = await self._complete(
+            messages,
+            model=self._settings.ai_model,
+            max_tokens=self._settings.ai_max_tokens,
+            temperature=self._settings.ai_temperature,
+            purpose="对话",
         )
+        return self._display_names.apply(_strip_reply_prefix(reply))
 
     async def interject(
         self, context_text: str, *, meme_catalog: str = ""
@@ -502,7 +553,7 @@ class AIClient:
             instruction=(
                 "你已经在群里潜水很久了。请根据最近的聊天记录，自然地插一句话，"
                 "像普通群友一样参与讨论。不要总结聊天记录，不要说“我潜水很久了”，"
-                "不要连续提问，控制在 1-2 句、尽量 30 字以内，直接给出这句话。"
+                "不要连续提问，控制在 1-2 句，直接给出这句话。"
             ),
             meme_catalog=meme_catalog,
         )

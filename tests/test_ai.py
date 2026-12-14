@@ -16,7 +16,9 @@ from utils.ai import (
     AIError,
     _parse_meme_caption,
     _parse_search_decision,
+    _strip_reply_prefix,
     build_member_alias_directive,
+    load_master,
     load_member_identities,
 )
 
@@ -72,7 +74,6 @@ class AIClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("大白饭", captured["body"]["messages"][0]["content"])
         self.assertIn("tony1026", captured["body"]["messages"][0]["content"])
         self.assertIn("括号", captured["body"]["messages"][0]["content"])
-        self.assertIn("30 字以内", captured["body"]["messages"][1]["content"])
         self.assertIn("用户: 你好", captured["body"]["messages"][1]["content"])
 
     async def test_reasoning_effort_replaces_enable_thinking(self) -> None:
@@ -575,6 +576,22 @@ class AIClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("发送者：小明", body["messages"][1]["content"])
 
 
+class ReplyPrefixTests(unittest.TestCase):
+    def test_strips_chat_log_prefix(self) -> None:
+        self.assertEqual(
+            _strip_reply_prefix("[01:21] PP: 出去玩？先写作业吧"),
+            "出去玩？先写作业吧",
+        )
+
+    def test_strips_bot_name_prefix(self) -> None:
+        self.assertEqual(
+            _strip_reply_prefix("大肥鱼：今天好冷"), "今天好冷"
+        )
+
+    def test_keeps_normal_reply(self) -> None:
+        self.assertEqual(_strip_reply_prefix("今天好冷～"), "今天好冷～")
+
+
 class MemberIdentityTests(unittest.TestCase):
     def test_collects_real_names_and_platform_ids(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -669,6 +686,44 @@ class MemeCaptionParserTests(unittest.TestCase):
         self.assertIn("优先使用已知真名", directive)
         self.assertIn("李 -> 李小明", directive)
         self.assertEqual(build_member_alias_directive({}), "")
+
+    def test_master_directive_maps_nickname_to_display_name(self) -> None:
+        directive = build_member_alias_directive(
+            {"Boss": "张三", "张三": "张三"},
+            {"张三": ["老大"]},
+            master="Boss",
+        )
+        self.assertIn("【主人】", directive)
+        self.assertIn("Boss（聊天记录里显示为 老大）", directive)
+        self.assertIn("只有这位是你的主人", directive)
+
+    def test_master_only_directive_has_no_alias_section(self) -> None:
+        directive = build_member_alias_directive({}, master="Tony1026")
+        self.assertIn("【主人】", directive)
+        self.assertNotIn("【称呼】", directive)
+
+    def test_load_master_reads_optional_field(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "member_aliases.json"
+            path.write_text('{"master": " Tony1026 "}', encoding="utf-8")
+            self.assertEqual(load_master(path), "Tony1026")
+            self.assertEqual(load_master(Path(temp) / "missing.json"), "")
+
+    def test_master_is_added_to_system_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            data_dir = Path(temp)
+            (data_dir / "member_aliases.json").write_text(
+                '{"master": "Tony1026", "aliases": {"Tony1026": "李小明"}}',
+                encoding="utf-8",
+            )
+            settings = Settings(
+                app_id="app", app_secret="secret", data_dir=data_dir
+            )
+            client = AIClient(settings, None)  # type: ignore[arg-type]
+            self.assertIn(
+                "Tony1026（聊天记录里显示为 李小明）", client._system_prompt
+            )
+            self.assertIn("只有这位是你的主人", client._system_prompt)
 
 
 class MemberAliasPromptTests(unittest.TestCase):
@@ -833,8 +888,6 @@ class GroupContextPromptTests(unittest.TestCase):
         client = AIClient(settings, None)  # type: ignore[arg-type]
         self.assertIn("不要复述", client._system_prompt)
         self.assertIn("小萝莉", client._system_prompt)
-        self.assertIn("30 字以内", client._system_prompt)
-        self.assertIn("特殊情况", client._system_prompt)
 
 
 class AIRetryTests(unittest.IsolatedAsyncioTestCase):
