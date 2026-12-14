@@ -71,6 +71,99 @@ class AIClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("括号", captured["body"]["messages"][0]["content"])
         self.assertIn("用户: 你好", captured["body"]["messages"][1]["content"])
 
+    async def test_reasoning_effort_replaces_enable_thinking(self) -> None:
+        captured: dict = {}
+
+        async def handler(request: web.Request) -> web.Response:
+            captured["body"] = await request.json()
+            return web.json_response(
+                {
+                    "model": "ZHIPU/GLM-5.3-Flash",
+                    "choices": [
+                        {"message": {"role": "assistant", "content": "收到"}}
+                    ],
+                }
+            )
+
+        app = web.Application()
+        app.router.add_post("/chat/completions", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        try:
+            settings = Settings(
+                app_id="app",
+                app_secret="secret",
+                ai_api_key="test-key",
+                ai_base_url=f"http://127.0.0.1:{port}",
+                ai_model="ZHIPU/GLM-5.3-Flash",
+                ai_judge_model="judge-model",
+                ai_enabled=True,
+                ai_timeout=5,
+                ai_enable_thinking=False,
+                ai_reasoning_effort="low",
+            )
+            async with aiohttp.ClientSession() as session:
+                client = AIClient(settings, session)
+                await client.chat("用户: 你好")
+        finally:
+            await runner.cleanup()
+
+        self.assertEqual(captured["body"]["reasoning_effort"], "low")
+        self.assertNotIn("enable_thinking", captured["body"])
+
+    async def test_judge_keeps_enable_thinking_with_effort_set(self) -> None:
+        captured: dict = {}
+
+        async def handler(request: web.Request) -> web.Response:
+            captured["body"] = await request.json()
+            return web.json_response(
+                {
+                    "model": "judge-model",
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    '{"reply": true, "score": 80, '
+                                    '"reason": "点名机器人"}'
+                                )
+                            }
+                        }
+                    ],
+                }
+            )
+
+        app = web.Application()
+        app.router.add_post("/chat/completions", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        try:
+            settings = Settings(
+                app_id="app",
+                app_secret="secret",
+                ai_api_key="test-key",
+                ai_base_url=f"http://127.0.0.1:{port}",
+                ai_model="ZHIPU/GLM-5.3-Flash",
+                ai_judge_model="judge-model",
+                ai_enabled=True,
+                ai_timeout=5,
+                ai_enable_thinking=False,
+                ai_reasoning_effort="low",
+            )
+            async with aiohttp.ClientSession() as session:
+                client = AIClient(settings, session)
+                await client.judge("小明: 你好", "@大肥鱼 你好", sender_name="小明")
+        finally:
+            await runner.cleanup()
+
+        self.assertIs(captured["body"]["enable_thinking"], False)
+        self.assertNotIn("reasoning_effort", captured["body"])
+
     async def test_chat_with_images_sends_multimodal_content(self) -> None:
         captured: dict = {}
 

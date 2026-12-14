@@ -680,7 +680,12 @@ class AIClient:
             "max_tokens": max_tokens,
             "stream": False,
         }
-        if self._settings.ai_enable_thinking is not None:
+        if self._settings.ai_reasoning_effort and model == self._settings.ai_model:
+            # Some models (e.g. GLM-5.3-Flash) always think and reject
+            # ``enable_thinking``; ``reasoning_effort`` controls how much they
+            # think instead.
+            payload["reasoning_effort"] = self._settings.ai_reasoning_effort
+        elif self._settings.ai_enable_thinking is not None:
             payload["enable_thinking"] = self._settings.ai_enable_thinking
         headers = {
             "Authorization": f"Bearer {self._settings.ai_api_key}",

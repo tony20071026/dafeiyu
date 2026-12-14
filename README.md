@@ -242,7 +242,8 @@ scripts/dafeiyu-service.sh stop      # 停止
 | `AI_BASE_URL` | `https://api.deepseek.com` | 接口根地址 |
 | `AI_MODEL` | `deepseek-chat` | 正常聊天与主动插话使用的模型 |
 | `AI_JUDGE_MODEL` | 空 | 群聊重要性判断模型；留空复用 `AI_MODEL` |
-| `AI_ENABLE_THINKING` | 空 | `true` / `false`；留空表示不下发该参数 |
+| `AI_ENABLE_THINKING` | 空 | `true` / `false`；留空表示不下发该参数，主要给判断模型用 |
+| `AI_REASONING_EFFORT` | 空 | `low` / `high` / `max`；只作用于回复模型，设置后不再发送 `enable_thinking` |
 | `AI_TIMEOUT` | `60` | 单次 AI 请求超时（秒） |
 | `AI_MAX_TOKENS` | `800` | 单次回复最大输出 tokens |
 | `AI_TEMPERATURE` | `0.8` | 回复温度，范围 `0`–`2` |
@@ -448,7 +449,7 @@ GROUP_REPLY_JUDGE=false
 - 图片按会话缓存 10 分钟；后续消息提到“图片 / 这张图 / 刚才的图 / 截图 / 画像”等时，会自动带上最近的图片；
 - 远程图片会先下载并转成 base64 内联数据再发给模型，避免模型服务无法访问 QQ 的签名 CDN；
 - 只有图片没有文字时，上下文里记为 `[图片]`；直接 @ 机器人发图会触发看图回复；
-- 聊天模型必须支持 `image_url` 内容；例如 `qwen3.8-flash`、`deepseek-v4.1-flash-1017` 都支持图片输入；
+- 聊天模型必须支持 `image_url` 内容；例如 `ZHIPU/GLM-5.3-Flash`、`qwen3.8-flash`、`deepseek-v4.1-flash-1017` 都支持图片输入；
 - GIF 会按时间顺序均匀抽取最多 4 帧一起交给模型，因此能看出动作变化，而不是只看首帧。
 
 群友发的“表情包”通常也是图片附件，机器人回复时会下载并交给视觉模型。需要注意：

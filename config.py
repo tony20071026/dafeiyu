@@ -135,6 +135,7 @@ class Settings:
     ai_judge_model: str = "deepseek-chat"
     ai_enabled: bool = False
     ai_enable_thinking: bool | None = None
+    ai_reasoning_effort: str = ""
     ai_timeout: float = 60.0
     ai_max_tokens: int = 800
     ai_temperature: float = 0.8
@@ -181,6 +182,13 @@ class Settings:
 
         max_image_mb = max(0.1, _env_float("MAX_LOCAL_IMAGE_MB", 5.0))
         ai_model = _env("AI_MODEL") or _env("DEEPSEEK_MODEL") or "deepseek-chat"
+        reasoning_effort = (_env("AI_REASONING_EFFORT") or "").strip().lower()
+        if reasoning_effort and reasoning_effort not in {"low", "high", "max"}:
+            LOGGER.warning(
+                "AI_REASONING_EFFORT=%r 不是 low/high/max，忽略",
+                reasoning_effort,
+            )
+            reasoning_effort = ""
         return cls(
             app_id=_env("APP_ID"),
             app_secret=_env("APP_SECRET"),
@@ -208,6 +216,7 @@ class Settings:
             ai_judge_model=_env("AI_JUDGE_MODEL") or ai_model,
             ai_enabled=_env_bool("AI_ENABLED", False),
             ai_enable_thinking=_env_tristate("AI_ENABLE_THINKING"),
+            ai_reasoning_effort=reasoning_effort,
             ai_timeout=max(10.0, _env_float("AI_TIMEOUT", 60.0)),
             ai_max_tokens=max(64, _env_int("AI_MAX_TOKENS", 800)),
             ai_temperature=min(

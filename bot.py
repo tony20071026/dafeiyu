@@ -61,6 +61,7 @@ def _read_check() -> int:
         f" / 回复模型 {settings.ai_model}"
         f" / 判断模型 {settings.ai_judge_model}"
         f" / 思考 {_thinking_label(settings.ai_enable_thinking)}"
+        f" / 强度 {settings.ai_reasoning_effort or '默认'}"
         f" / Key {'已配置' if settings.ai_api_key else '未配置'}"
     )
     print(f"  固定回复    : {'启用' if settings.fixed_replies_enabled else '关闭'}")
@@ -140,11 +141,12 @@ async def _run(settings: Settings, stop_event: asyncio.Event) -> int:
         "（群聊全量需在开放平台开启“接收所有消息”）"
     )
     LOGGER.info(
-        "AI：%s / 回复模型=%s / 判断模型=%s / 思考=%s / 固定回复=%s",
+        "AI：%s / 回复模型=%s / 判断模型=%s / 思考=%s / 强度=%s / 固定回复=%s",
         "启用" if settings.ai_enabled else "关闭",
         settings.ai_model,
         settings.ai_judge_model,
         _thinking_label(settings.ai_enable_thinking),
+        settings.ai_reasoning_effort or "默认",
         "启用" if settings.fixed_replies_enabled else "关闭",
     )
     LOGGER.info(
