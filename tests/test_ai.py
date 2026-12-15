@@ -591,6 +591,21 @@ class ReplyPrefixTests(unittest.TestCase):
             _strip_reply_prefix("大肥鱼：今天好冷"), "今天好冷"
         )
 
+    def test_strips_known_speaker_prefix(self) -> None:
+        self.assertEqual(
+            _strip_reply_prefix("梁苡嘉：没改呀", ("梁苡嘉",)),
+            "没改呀",
+        )
+
+    def test_strips_preferred_name_with_halfwidth_colon(self) -> None:
+        self.assertEqual(_strip_reply_prefix("PP: 在呢", ("PP",)), "在呢")
+
+    def test_keeps_non_speaker_label(self) -> None:
+        self.assertEqual(
+            _strip_reply_prefix("来源：https://example.com", ("梁苡嘉",)),
+            "来源：https://example.com",
+        )
+
     def test_keeps_normal_reply(self) -> None:
         self.assertEqual(_strip_reply_prefix("今天好冷～"), "今天好冷～")
 
@@ -657,6 +672,56 @@ class ReplyFormatTests(unittest.IsolatedAsyncioTestCase):
             captured["body"]["messages"][1]["content"],
         )
         self.assertNotIn("\n\n", reply)
+
+    async def test_chat_strips_known_speaker_prefix(self) -> None:
+        async def handler(request: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "model": "chat-model",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "梁苡嘉：没改呀，一直是这版",
+                            }
+                        }
+                    ],
+                }
+            )
+
+        app = web.Application()
+        app.router.add_post("/chat/completions", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                data_dir = Path(temp)
+                (data_dir / "member_aliases.json").write_text(
+                    '{"aliases": {"Tony1026": "梁苡嘉"}}',
+                    encoding="utf-8",
+                )
+                settings = Settings(
+                    app_id="app",
+                    app_secret="secret",
+                    data_dir=data_dir,
+                    ai_api_key="test-key",
+                    ai_base_url=f"http://127.0.0.1:{port}",
+                    ai_model="chat-model",
+                    ai_enabled=True,
+                    ai_timeout=5,
+                    ai_enable_thinking=False,
+                )
+                async with aiohttp.ClientSession() as session:
+                    client = AIClient(settings, session)
+                    reply = await client.chat(
+                        "[12:42] 黎志程: 这鱼改了吗", speaker="PP"
+                    )
+        finally:
+            await runner.cleanup()
+        self.assertEqual(reply, "没改呀，一直是这版")
 
     async def test_non_master_is_not_called_master(self) -> None:
         async def handler(request: web.Request) -> web.Response:

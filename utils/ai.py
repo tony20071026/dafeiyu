@@ -344,13 +344,23 @@ _REPLY_PREFIX_RE = re.compile(
 _REPLY_NAME_PREFIX_RE = re.compile(r"^\s*(?:大肥鱼|肥鱼)[：:]\s*")
 
 
-def _strip_reply_prefix(text: str) -> str:
+def _strip_reply_prefix(text: str, names: Sequence[str] = ()) -> str:
     """Remove chat-log style speaker prefixes from a model reply."""
 
     cleaned = text.strip()
+    ordered: list[str] = []
+    for name in names:
+        name = (name or "").strip()
+        if len(name) >= 2 and name not in ordered:
+            ordered.append(name)
+    ordered.sort(key=len, reverse=True)
     for _ in range(2):
         updated = _REPLY_PREFIX_RE.sub("", cleaned, count=1)
         updated = _REPLY_NAME_PREFIX_RE.sub("", updated, count=1)
+        for name in ordered:
+            updated = re.sub(
+                rf"^\s*{re.escape(name)}\s*[：:]\s*", "", updated, count=1
+            )
         updated = updated.strip()
         if updated == cleaned:
             break
@@ -517,6 +527,22 @@ class AIClient:
         if directive:
             self._system_prompt = f"{self._system_prompt}\n\n{directive}"
         self._master_display = master_display_name(aliases, call_as, master)
+        self._speaker_names = tuple(
+            sorted(
+                {
+                    settings.bot_name,
+                    "大肥鱼",
+                    "肥鱼",
+                    *aliases.keys(),
+                    *aliases.values(),
+                    *call_as.keys(),
+                    *(name for names in call_as.values() for name in names),
+                    *member_ids.values(),
+                },
+                key=len,
+                reverse=True,
+            )
+        )
         self._display_names = DisplayNames.build(aliases, call_as)
 
     async def chat(
@@ -536,7 +562,8 @@ class AIClient:
 
         instruction = instruction or (
             "下面是最近的聊天记录，最后一条是需要你回复的消息。"
-            "请直接给出回复，不要添加“大肥鱼：”前缀。"
+            "请直接给出回复，不要在开头写任何“名字：”前缀"
+            "（包括“大肥鱼：”或对方的名字）。"
             "只输出一段话，不要用空行分段，也不要续写聊天记录或替别人说话。"
             "只回应当前话题，不要硬翻旧事或拉别的群友来比较；"
             "对方在讲自己的麻烦时，先接住情绪，不要用“才……而已”淡化。"
@@ -586,7 +613,7 @@ class AIClient:
             purpose="对话",
         )
         reply = self._display_names.apply(
-            _collapse_blank_lines(_strip_reply_prefix(reply))
+            _collapse_blank_lines(_strip_reply_prefix(reply, self._speaker_names))
         )
         speaker = (speaker or "").strip()
         if speaker and self._master_display and speaker != self._master_display:
