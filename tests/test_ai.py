@@ -16,6 +16,8 @@ from utils.ai import (
     AIError,
     _collapse_blank_lines,
     _address_master_as,
+    _is_echo,
+    _limit_emoji,
     _parse_meme_caption,
     _parse_search_decision,
     _strip_reply_prefix,
@@ -621,6 +623,31 @@ class ReplyPrefixTests(unittest.TestCase):
     def test_collapse_strips_whitespace_only_lines(self) -> None:
         self.assertEqual(_collapse_blank_lines("a\n  \n\nb"), "a\nb")
 
+    def test_limit_emoji_keeps_one(self) -> None:
+        self.assertEqual(_limit_emoji("好耶🐋😂🥲"), "好耶🐋")
+
+    def test_limit_emoji_keeps_text_only(self) -> None:
+        self.assertEqual(_limit_emoji("今天好冷～"), "今天好冷～")
+
+    def test_limit_emoji_can_drop_all(self) -> None:
+        self.assertEqual(_limit_emoji("😀😀", 0), "")
+
+    def test_detects_echo_of_last_message(self) -> None:
+        self.assertTrue(
+            _is_echo(
+                "我要顺便试试我的新键盘！",
+                "[12:50] 李雨颂: 我要顺便试试我的新键盘",
+            )
+        )
+
+    def test_normal_reply_is_not_echo(self) -> None:
+        self.assertFalse(
+            _is_echo(
+                "新键盘手感咋样？",
+                "[12:50] 李雨颂: 我要顺便试试我的新键盘",
+            )
+        )
+
 
 class ReplyFormatTests(unittest.IsolatedAsyncioTestCase):
     async def test_chat_collapses_paragraph_breaks(self) -> None:
@@ -667,11 +694,103 @@ class ReplyFormatTests(unittest.IsolatedAsyncioTestCase):
             await runner.cleanup()
         self.assertEqual(reply, "主人加油\n主人才六科而已（拍拍）")
         self.assertIn("只输出一段话", captured["body"]["messages"][1]["content"])
+        self.assertIn("20 字左右", captured["body"]["messages"][1]["content"])
+        self.assertIn("少用 emoji", captured["body"]["messages"][1]["content"])
         self.assertIn(
             "称呼对方时只用最后一条消息冒号前的名字",
             captured["body"]["messages"][1]["content"],
         )
         self.assertNotIn("\n\n", reply)
+
+    async def test_chat_retries_when_model_echoes(self) -> None:
+        bodies: list[dict] = []
+
+        async def handler(request: web.Request) -> web.Response:
+            body = await request.json()
+            bodies.append(body)
+            content = (
+                "我要顺便试试我的新键盘"
+                if len(bodies) == 1
+                else "新键盘手感咋样？"
+            )
+            return web.json_response(
+                {
+                    "model": "chat-model",
+                    "choices": [
+                        {"message": {"role": "assistant", "content": content}}
+                    ],
+                }
+            )
+
+        app = web.Application()
+        app.router.add_post("/chat/completions", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        try:
+            settings = Settings(
+                app_id="app",
+                app_secret="secret",
+                ai_api_key="test-key",
+                ai_base_url=f"http://127.0.0.1:{port}",
+                ai_model="chat-model",
+                ai_enabled=True,
+                ai_timeout=5,
+                ai_enable_thinking=False,
+            )
+            async with aiohttp.ClientSession() as session:
+                client = AIClient(settings, session)
+                reply = await client.chat(
+                    "[12:50] 李雨颂: 我要顺便试试我的新键盘", speaker="李雨颂"
+                )
+        finally:
+            await runner.cleanup()
+        self.assertEqual(reply, "新键盘手感咋样？")
+        self.assertEqual(len(bodies), 2)
+        self.assertIn("不要重复或复述最后一条消息", bodies[1]["messages"][-1]["content"])
+
+    async def test_chat_limits_extra_emoji(self) -> None:
+        async def handler(request: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "model": "chat-model",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "好耶🐋😂🥲",
+                            }
+                        }
+                    ],
+                }
+            )
+
+        app = web.Application()
+        app.router.add_post("/chat/completions", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        try:
+            settings = Settings(
+                app_id="app",
+                app_secret="secret",
+                ai_api_key="test-key",
+                ai_base_url=f"http://127.0.0.1:{port}",
+                ai_model="chat-model",
+                ai_enabled=True,
+                ai_timeout=5,
+                ai_enable_thinking=False,
+            )
+            async with aiohttp.ClientSession() as session:
+                client = AIClient(settings, session)
+                reply = await client.chat("[10:48] 梁苡嘉: 6")
+        finally:
+            await runner.cleanup()
+        self.assertEqual(reply, "好耶🐋")
 
     async def test_chat_strips_known_speaker_prefix(self) -> None:
         async def handler(request: web.Request) -> web.Response:
@@ -1101,6 +1220,9 @@ class GroupContextPromptTests(unittest.TestCase):
         self.assertIn("才……而已", client._system_prompt)
         self.assertIn("比较、比惨", client._system_prompt)
         self.assertIn("只使用聊天记录里实际出现过的名字", client._system_prompt)
+        self.assertIn("20 字左右", client._system_prompt)
+        self.assertIn("少用 emoji", client._system_prompt)
+        self.assertIn("不要把名字和“主人”叠在一起", client._system_prompt)
 
 
 class AIRetryTests(unittest.IsolatedAsyncioTestCase):

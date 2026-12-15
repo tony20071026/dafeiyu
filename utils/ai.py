@@ -374,6 +374,55 @@ def _collapse_blank_lines(text: str) -> str:
     return re.sub(r"\n\s*\n+", "\n", text.strip())
 
 
+# Color emoji and pictographs.  The persona asks for at most one per reply;
+# this is the final safety net for the occasional extra one.
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u20E3]"
+)
+
+
+def _limit_emoji(text: str, limit: int = 1) -> str:
+    """Keep at most ``limit`` emoji in ``text``."""
+
+    if not text:
+        return text
+    kept = 0
+    chars: list[str] = []
+    for char in text:
+        if _EMOJI_RE.match(char):
+            kept += 1
+            if kept > limit:
+                continue
+        chars.append(char)
+    return "".join(chars)
+
+
+# The model sometimes copies the last chat line verbatim instead of replying,
+# especially when that line is short.
+_LAST_CONTEXT_LINE_RE = re.compile(
+    r"^\[\d{1,2}:\d{2}(?::\d{2})?\]\s*[^：:\n]{1,40}[：:]\s*(.*)$"
+)
+_ECHO_PUNCT_RE = re.compile(
+    r"[\s，,。.！!？?～~、；;：:“”\"'‘’（）()【】\[\]@]+"
+)
+
+
+def _is_echo(reply: str, context_text: str) -> bool:
+    """Return True when ``reply`` just repeats the last chat line."""
+
+    last = ""
+    for line in reversed(context_text.strip().splitlines()):
+        match = _LAST_CONTEXT_LINE_RE.match(line.strip())
+        if match is not None:
+            last = match.group(1)
+            break
+    if not last:
+        return False
+    normalized_reply = _ECHO_PUNCT_RE.sub("", reply)
+    normalized_last = _ECHO_PUNCT_RE.sub("", last)
+    return len(normalized_last) >= 2 and normalized_reply == normalized_last
+
+
 # “主人” used as a form of address: at the start of a clause/sentence.  A
 # third-person mention such as “我的主人只有…” must be left untouched.
 _MASTER_ADDRESS_RE = re.compile(
@@ -564,6 +613,7 @@ class AIClient:
             "下面是最近的聊天记录，最后一条是需要你回复的消息。"
             "请直接给出回复，不要在开头写任何“名字：”前缀"
             "（包括“大肥鱼：”或对方的名字）。"
+            "每句话尽量 20 字左右，短句为主；少用 emoji，能不用就不用。"
             "只输出一段话，不要用空行分段，也不要续写聊天记录或替别人说话。"
             "只回应当前话题，不要硬翻旧事或拉别的群友来比较；"
             "对方在讲自己的麻烦时，先接住情绪，不要用“才……而已”淡化。"
@@ -612,8 +662,35 @@ class AIClient:
             temperature=self._settings.ai_temperature,
             purpose="对话",
         )
+        reply = self._finalize_reply(reply, speaker)
+        if _is_echo(reply, context_text):
+            # One retry with an explicit nudge.  A plain echo is worse than
+            # spending one more call, and the retry usually fixes it.
+            retry_messages = [
+                *messages,
+                {"role": "assistant", "content": reply},
+                {
+                    "role": "user",
+                    "content": "不要重复或复述最后一条消息，用你自己的话回应它。",
+                },
+            ]
+            reply = await self._complete(
+                retry_messages,
+                model=self._settings.ai_model,
+                max_tokens=self._settings.ai_max_tokens,
+                temperature=self._settings.ai_temperature,
+                purpose="对话",
+            )
+            reply = self._finalize_reply(reply, speaker)
+        return reply
+
+    def _finalize_reply(self, reply: str, speaker: str) -> str:
+        """Apply formatting fixes and name guards to an outgoing reply."""
+
         reply = self._display_names.apply(
-            _collapse_blank_lines(_strip_reply_prefix(reply, self._speaker_names))
+            _limit_emoji(
+                _collapse_blank_lines(_strip_reply_prefix(reply, self._speaker_names))
+            )
         )
         speaker = (speaker or "").strip()
         if speaker and self._master_display and speaker != self._master_display:
