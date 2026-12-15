@@ -14,12 +14,15 @@ from config import Settings
 from utils.ai import (
     AIClient,
     AIError,
+    _collapse_blank_lines,
+    _address_master_as,
     _parse_meme_caption,
     _parse_search_decision,
     _strip_reply_prefix,
     build_member_alias_directive,
     load_master,
     load_member_identities,
+    master_display_name,
 )
 
 
@@ -591,6 +594,147 @@ class ReplyPrefixTests(unittest.TestCase):
     def test_keeps_normal_reply(self) -> None:
         self.assertEqual(_strip_reply_prefix("今天好冷～"), "今天好冷～")
 
+    def test_collapses_blank_lines(self) -> None:
+        self.assertEqual(
+            _collapse_blank_lines("主人加油\n\n主人才六科而已"),
+            "主人加油\n主人才六科而已",
+        )
+
+    def test_collapse_keeps_single_newline(self) -> None:
+        self.assertEqual(_collapse_blank_lines("第一行\n第二行"), "第一行\n第二行")
+
+    def test_collapse_strips_whitespace_only_lines(self) -> None:
+        self.assertEqual(_collapse_blank_lines("a\n  \n\nb"), "a\nb")
+
+
+class ReplyFormatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chat_collapses_paragraph_breaks(self) -> None:
+        captured: dict = {}
+
+        async def handler(request: web.Request) -> web.Response:
+            captured["body"] = await request.json()
+            return web.json_response(
+                {
+                    "model": "chat-model",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "主人加油\n\n主人才六科而已（拍拍）",
+                            }
+                        }
+                    ],
+                }
+            )
+
+        app = web.Application()
+        app.router.add_post("/chat/completions", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        try:
+            settings = Settings(
+                app_id="app",
+                app_secret="secret",
+                ai_api_key="test-key",
+                ai_base_url=f"http://127.0.0.1:{port}",
+                ai_model="chat-model",
+                ai_enabled=True,
+                ai_timeout=5,
+                ai_enable_thinking=False,
+            )
+            async with aiohttp.ClientSession() as session:
+                client = AIClient(settings, session)
+                reply = await client.chat("[10:48] 梁苡嘉: 6")
+        finally:
+            await runner.cleanup()
+        self.assertEqual(reply, "主人加油\n主人才六科而已（拍拍）")
+        self.assertIn("只输出一段话", captured["body"]["messages"][1]["content"])
+        self.assertIn(
+            "称呼对方时只用最后一条消息冒号前的名字",
+            captured["body"]["messages"][1]["content"],
+        )
+        self.assertNotIn("\n\n", reply)
+
+    async def test_non_master_is_not_called_master(self) -> None:
+        async def handler(request: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "model": "chat-model",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "主人被轰醒也太惨了，多喝热水",
+                            }
+                        }
+                    ],
+                }
+            )
+
+        app = web.Application()
+        app.router.add_post("/chat/completions", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                data_dir = Path(temp)
+                (data_dir / "member_aliases.json").write_text(
+                    '{"master": "Boss", "aliases": {"Boss": "梁苡嘉"}}',
+                    encoding="utf-8",
+                )
+                settings = Settings(
+                    app_id="app",
+                    app_secret="secret",
+                    data_dir=data_dir,
+                    ai_api_key="test-key",
+                    ai_base_url=f"http://127.0.0.1:{port}",
+                    ai_model="chat-model",
+                    ai_enabled=True,
+                    ai_timeout=5,
+                    ai_enable_thinking=False,
+                )
+                async with aiohttp.ClientSession() as session:
+                    client = AIClient(settings, session)
+                    other = await client.chat(
+                        "[10:51] 陈茂盛: 我感冒了", speaker="陈茂盛"
+                    )
+                    master = await client.chat(
+                        "[10:51] 梁苡嘉: 我感冒了", speaker="梁苡嘉"
+                    )
+        finally:
+            await runner.cleanup()
+        self.assertEqual(other, "陈茂盛被轰醒也太惨了，多喝热水")
+        self.assertEqual(master, "主人被轰醒也太惨了，多喝热水")
+
+    def test_master_address_helper_keeps_third_person(self) -> None:
+        self.assertEqual(
+            _address_master_as("主人被轰醒也太惨了", "陈茂盛"),
+            "陈茂盛被轰醒也太惨了",
+        )
+        self.assertEqual(
+            _address_master_as("（主人）快去休息", "陈茂盛"),
+            "（陈茂盛）快去休息",
+        )
+        self.assertEqual(
+            _address_master_as("我的主人只有梁苡嘉", "陈茂盛"),
+            "我的主人只有梁苡嘉",
+        )
+
+    def test_master_display_prefers_call_as(self) -> None:
+        self.assertEqual(
+            master_display_name(
+                {"Boss": "张三"}, {"张三": ["老大"]}, "Boss"
+            ),
+            "老大",
+        )
+        self.assertEqual(master_display_name({}, None, ""), "")
+
 
 class MemberIdentityTests(unittest.TestCase):
     def test_collects_real_names_and_platform_ids(self) -> None:
@@ -888,6 +1032,10 @@ class GroupContextPromptTests(unittest.TestCase):
         client = AIClient(settings, None)  # type: ignore[arg-type]
         self.assertIn("不要复述", client._system_prompt)
         self.assertIn("小萝莉", client._system_prompt)
+        self.assertIn("只写一段", client._system_prompt)
+        self.assertIn("才……而已", client._system_prompt)
+        self.assertIn("比较、比惨", client._system_prompt)
+        self.assertIn("只使用聊天记录里实际出现过的名字", client._system_prompt)
 
 
 class AIRetryTests(unittest.IsolatedAsyncioTestCase):

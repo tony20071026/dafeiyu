@@ -1105,7 +1105,11 @@ class MessageHandler:
         )
         context_text = f"【搜索结果】\n{block}\n\n用户想搜的是：{query}"
         try:
-            reply = await self._ai.chat(context_text, instruction=instruction)
+            reply = await self._ai.chat(
+                context_text,
+                instruction=instruction,
+                speaker=message.sender_name,
+            )
         except AIError as exc:
             LOGGER.error("搜索回答生成失败: %s", exc)
             await self._reply_text(message, _search_fallback_text(results))
@@ -1144,7 +1148,9 @@ class MessageHandler:
         if meme_catalog:
             kwargs["meme_catalog"] = meme_catalog
         try:
-            reply = await self._ai.chat(context_text, **kwargs)
+            reply = await self._ai.chat(
+                context_text, speaker=message.sender_name, **kwargs
+            )
         except AIError as exc:
             LOGGER.error("AI 回复失败: %s", exc)
             if message.scene == "group":

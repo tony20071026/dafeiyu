@@ -344,7 +344,9 @@ class FakeChatAI:
         self.reply = reply
         self.catalogs: list[str] = []
 
-    async def chat(self, context_text: str, *, images=(), meme_catalog="") -> str:
+    async def chat(
+        self, context_text: str, *, images=(), meme_catalog="", **kwargs
+    ) -> str:
         self.catalogs.append(meme_catalog)
         return self.reply
 

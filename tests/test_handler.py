@@ -238,7 +238,9 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.image_calls: list[tuple[str, ...]] = []
 
-            async def chat(self, context_text: str, *, images=()) -> str:
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
                 self.image_calls.append(tuple(images))
                 return "看到啦（歪头）"
 
@@ -263,7 +265,9 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.image_calls: list[tuple[str, ...]] = []
 
-            async def chat(self, context_text: str, *, images=()) -> str:
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
                 self.image_calls.append(tuple(images))
                 return "看到了"
 
@@ -292,7 +296,9 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.contexts: list[str] = []
 
-            async def chat(self, context_text: str, *, images=()) -> str:
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
                 self.contexts.append(context_text)
                 return "他说你只会这一招（歪头）"
 
@@ -318,7 +324,9 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.contexts: list[str] = []
 
-            async def chat(self, context_text: str, *, images=()) -> str:
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
                 self.contexts.append(context_text)
                 return "看不到引用原文"
 
@@ -347,7 +355,9 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.image_calls: list[tuple[str, ...]] = []
 
-            async def chat(self, context_text: str, *, images=()) -> str:
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
                 self.image_calls.append(tuple(images))
                 return "看到了"
 
@@ -439,7 +449,9 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.images: list[tuple[str, ...]] = []
 
-            async def chat(self, context_text: str, *, images=()) -> str:
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
                 self.images.append(tuple(images))
                 return "这是一张表情包"
 
@@ -471,7 +483,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.contexts: list[str] = []
 
-            async def chat(self, context_text: str) -> str:
+            async def chat(self, context_text: str, **kwargs) -> str:
                 self.contexts.append(context_text)
                 return "AI 来啦"
 
@@ -506,7 +518,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
                     raise decision
                 return decision
 
-            async def chat(self, context_text: str) -> str:
+            async def chat(self, context_text: str, **kwargs) -> str:
                 self.chat_calls.append(context_text)
                 return "这条值得聊"
 
@@ -605,7 +617,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             async def judge(self, context_text, message_text, *, sender_name=""):
                 raise AssertionError("@ 消息不应进入判断")
 
-            async def chat(self, context_text: str) -> str:
+            async def chat(self, context_text: str, **kwargs) -> str:
                 raise AIError("boom")
 
         settings = Settings(
@@ -640,7 +652,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             async def judge(self, context_text, message_text, *, sender_name=""):
                 return ImportanceDecision(should_reply=True, score=90, reason="值得")
 
-            async def chat(self, context_text: str) -> str:
+            async def chat(self, context_text: str, **kwargs) -> str:
                 raise AIError("boom")
 
         settings = Settings(
@@ -668,7 +680,9 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.contexts: list[str] = []
 
-            async def chat(self, context_text: str, *, images=()) -> str:
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
                 self.contexts.append(context_text)
                 return "看完了"
 
@@ -719,7 +733,9 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             ) -> ImportanceDecision:
                 return ImportanceDecision(True, 90, "测试")
 
-            async def chat(self, context_text: str, *, images=()) -> str:
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
                 self.contexts.append(context_text)
                 return "嗯"
 
@@ -750,7 +766,9 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.contexts: list[str] = []
 
-            async def chat(self, context_text: str, *, images=()) -> str:
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
                 self.contexts.append(context_text)
                 return "读完了"
 
@@ -892,6 +910,7 @@ class SearchHandlerTests(unittest.IsolatedAsyncioTestCase):
                 instruction: str | None = None,
                 images=(),
                 meme_catalog: str = "",
+                **kwargs,
             ) -> str:
                 self.calls.append((context_text, instruction))
                 return "今天的大事是……\n来源：https://example.com/news"
@@ -1825,7 +1844,9 @@ class GatewayEventParsingTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self) -> None:
                 self.contexts: list[str] = []
 
-            async def chat(self, context_text: str, *, images=()) -> str:
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
                 self.contexts.append(context_text)
                 return "好"
 

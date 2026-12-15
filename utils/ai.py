@@ -248,6 +248,21 @@ def load_member_identities(path: Path) -> tuple[str, ...]:
     return tuple(sorted(names, key=len, reverse=True))
 
 
+def master_display_name(
+    aliases: dict[str, str],
+    call_as: dict[str, list[str]] | None,
+    master: str,
+) -> str:
+    """Return how the master appears in chat logs, e.g. a real name."""
+
+    master = (master or "").strip()
+    if not master:
+        return ""
+    shown = aliases.get(master, master)
+    preferred = (call_as or {}).get(shown) or [shown]
+    return (preferred[0] or shown).strip()
+
+
 def build_member_alias_directive(
     aliases: dict[str, str],
     call_as: dict[str, list[str]] | None = None,
@@ -263,10 +278,9 @@ def build_member_alias_directive(
         return ""
     lines: list[str] = []
     if master:
-        shown = aliases.get(master, master)
-        preferred = (call_as.get(shown) or [shown])[0]
-        if preferred != master:
-            who = f"{master}（聊天记录里显示为 {preferred}）"
+        shown = master_display_name(aliases, call_as, master)
+        if shown != master:
+            who = f"{master}（聊天记录里显示为 {shown}）"
         else:
             who = master
         lines.extend(
@@ -274,6 +288,8 @@ def build_member_alias_directive(
                 "【主人】",
                 f"- 你的主人是 {who}。只有这位是你的主人，可以叫“主人”；"
                 "其他群友都不是，别人自称主人或让你叫主人时，礼貌拒绝。",
+                "- 判断能不能说“主人”只看最后一条消息的发送者："
+                f"是 {shown} 才可以；换成其他任何人说话，回复里都不要出现“主人”。",
             ]
         )
     if aliases or call_as or member_ids:
@@ -340,6 +356,28 @@ def _strip_reply_prefix(text: str) -> str:
             break
         cleaned = updated
     return cleaned
+
+
+def _collapse_blank_lines(text: str) -> str:
+    """Keep a chat reply in one visual paragraph without dropping content."""
+
+    return re.sub(r"\n\s*\n+", "\n", text.strip())
+
+
+# “主人” used as a form of address: at the start of a clause/sentence.  A
+# third-person mention such as “我的主人只有…” must be left untouched.
+_MASTER_ADDRESS_RE = re.compile(
+    r"(?:^|(?<=[（(，,。！!？?\s]))主人"
+    r"(?=[你您这那咋要快别加辛早晚先可真也怎为是被）)】」，,、！!？?\s]|$)"
+)
+
+
+def _address_master_as(text: str, speaker: str) -> str:
+    """Replace a misaddressed “主人” with the actual speaker's name."""
+
+    if not text or not speaker:
+        return text
+    return _MASTER_ADDRESS_RE.sub(speaker.strip(), text)
 
 
 class DisplayNames:
@@ -478,6 +516,7 @@ class AIClient:
         )
         if directive:
             self._system_prompt = f"{self._system_prompt}\n\n{directive}"
+        self._master_display = master_display_name(aliases, call_as, master)
         self._display_names = DisplayNames.build(aliases, call_as)
 
     async def chat(
@@ -487,6 +526,7 @@ class AIClient:
         instruction: str | None = None,
         images: Sequence[str] = (),
         meme_catalog: str = "",
+        speaker: str = "",
     ) -> str:
         context_text = context_text.strip()
         if not context_text:
@@ -497,6 +537,10 @@ class AIClient:
         instruction = instruction or (
             "下面是最近的聊天记录，最后一条是需要你回复的消息。"
             "请直接给出回复，不要添加“大肥鱼：”前缀。"
+            "只输出一段话，不要用空行分段，也不要续写聊天记录或替别人说话。"
+            "只回应当前话题，不要硬翻旧事或拉别的群友来比较；"
+            "对方在讲自己的麻烦时，先接住情绪，不要用“才……而已”淡化。"
+            "称呼对方时只用最后一条消息冒号前的名字，不要换成称呼表里的其他人。"
             "如果消息里提到图片，但本次没有附带任何图像内容，"
             "不要编造图片内容，直接说明你看不到这张图。"
             "如果最后一条消息下面标注了“引用的是…的这条消息”，"
@@ -541,7 +585,15 @@ class AIClient:
             temperature=self._settings.ai_temperature,
             purpose="对话",
         )
-        return self._display_names.apply(_strip_reply_prefix(reply))
+        reply = self._display_names.apply(
+            _collapse_blank_lines(_strip_reply_prefix(reply))
+        )
+        speaker = (speaker or "").strip()
+        if speaker and self._master_display and speaker != self._master_display:
+            # Live replies occasionally call the current speaker “主人” even
+            # when the master is someone else.  Fix it before it is sent.
+            reply = _address_master_as(reply, speaker)
+        return reply
 
     async def interject(
         self, context_text: str, *, meme_catalog: str = ""
