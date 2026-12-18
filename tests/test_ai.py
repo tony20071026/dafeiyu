@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ from utils.ai import (
     _address_master_as,
     _is_echo,
     _limit_emoji,
+    _normalize_image_bytes,
     _parse_meme_caption,
     _parse_search_decision,
     _strip_reply_prefix,
@@ -286,7 +288,12 @@ class AIClientTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_image_payload_reads_all_streamed_chunks(self) -> None:
-        image = b"a" * 16384 + b"b" * 20000 + b"c" * 5000
+        buffer = io.BytesIO()
+        Image.effect_noise((512, 512), 100).convert("RGB").save(
+            buffer, format="JPEG", quality=95
+        )
+        image = buffer.getvalue()
+        self.assertGreater(len(image), 40_000)
 
         async def handler(request: web.Request) -> web.StreamResponse:
             response = web.StreamResponse(
@@ -579,6 +586,31 @@ class AIClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("enable_thinking", body)
         self.assertIn("宁可少说", body["messages"][0]["content"])
         self.assertIn("发送者：小明", body["messages"][1]["content"])
+
+
+class ImageNormalizeTests(unittest.TestCase):
+    def test_keeps_small_png_unchanged(self) -> None:
+        buffer = io.BytesIO()
+        Image.new("RGB", (20, 10), "red").save(buffer, format="PNG")
+        original = buffer.getvalue()
+        data, mime = _normalize_image_bytes(original, "image/png")
+        self.assertEqual(data, original)
+        self.assertEqual(mime, "image/png")
+
+    def test_downscales_large_image(self) -> None:
+        buffer = io.BytesIO()
+        Image.new("RGB", (4_000, 1_000), "blue").save(
+            buffer, format="JPEG"
+        )
+        data, mime = _normalize_image_bytes(
+            buffer.getvalue(), "image/jpeg"
+        )
+        self.assertEqual(mime, "image/jpeg")
+        with Image.open(io.BytesIO(data)) as image:
+            self.assertLessEqual(max(image.size), 2_048)
+
+    def test_rejects_non_image(self) -> None:
+        self.assertIsNone(_normalize_image_bytes(b"not an image", "image/png"))
 
 
 class ReplyPrefixTests(unittest.TestCase):

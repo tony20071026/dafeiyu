@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import mimetypes
@@ -16,6 +17,7 @@ from typing import Any, Sequence
 from urllib.parse import urlparse
 
 import aiohttp
+from PIL import Image
 
 from config import Settings
 from utils.gif_frames import sample_gif_frames_bytes
@@ -113,6 +115,53 @@ MEME_SELECTION_RULES = (
 
 # A GIF expands to four frames, so cap the total image parts sent to the model.
 _MAX_CHAT_IMAGE_PARTS = 8
+# Chat images are downloaded a bit more generously than meme uploads, then
+# downscaled locally.  Providers sometimes reject multi-megabyte base64 bodies.
+_CHAT_IMAGE_MAX_DOWNLOAD = 20 * 1024 * 1024
+_IMAGE_MAX_EDGE = 2_048
+_IMAGE_SOFT_BYTES = 1_200_000
+_SUPPORTED_IMAGE_MIME = {"image/jpeg", "image/png", "image/webp"}
+
+
+def _normalize_image_bytes(data: bytes, mime: str) -> tuple[bytes, str] | None:
+    """Return an inline-safe image, downscaling or re-encoding when needed."""
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            width, height = image.size
+            actual_mime = Image.MIME.get(image.format or "", mime)
+            if not width or not height:
+                return None
+            scale = min(1.0, _IMAGE_MAX_EDGE / max(width, height))
+            has_alpha = image.mode in {"RGBA", "LA"} or (
+                image.mode == "P" and "transparency" in image.info
+            )
+            need_reencode = (
+                scale < 1.0
+                or len(data) > _IMAGE_SOFT_BYTES
+                or actual_mime not in _SUPPORTED_IMAGE_MIME
+                or image.format not in {"JPEG", "PNG", "WEBP"}
+            )
+            if not need_reencode:
+                return data, actual_mime
+            if scale < 1.0:
+                image = image.resize(
+                    (max(1, int(width * scale)), max(1, int(height * scale))),
+                    Image.LANCZOS,
+                )
+            output = io.BytesIO()
+            if has_alpha:
+                image.convert("RGBA").save(
+                    output, format="PNG", optimize=True
+                )
+                return output.getvalue(), "image/png"
+            image.convert("RGB").save(
+                output, format="JPEG", quality=88, optimize=True
+            )
+            return output.getvalue(), "image/jpeg"
+    except (Image.DecompressionBombError, OSError, ValueError):
+        return None
 
 
 def load_member_aliases(path: Path) -> dict[str, str]:
@@ -916,7 +965,9 @@ class AIClient:
         if url.startswith("data:"):
             return [url], 0
 
-        max_bytes = self._settings.max_local_image_bytes
+        max_bytes = max(
+            self._settings.max_local_image_bytes, _CHAT_IMAGE_MAX_DOWNLOAD
+        )
         try:
             async with self._session.get(
                 url, timeout=aiohttp.ClientTimeout(total=20)
@@ -941,7 +992,7 @@ class AIClient:
         if exceeded:
             LOGGER.warning(
                 "图片超过 %sMB，回退原始 URL: %s",
-                self._settings.max_local_image_mb,
+                max_bytes // (1024 * 1024),
                 url[:120],
             )
             return [url], 0
@@ -977,6 +1028,13 @@ class AIClient:
                     len(frames),
                 )
 
+        normalized = await asyncio.to_thread(
+            _normalize_image_bytes, data, content_type
+        )
+        if normalized is None:
+            LOGGER.warning("图片无法识别，回退原始 URL: %s", url[:120])
+            return [url], 0
+        data, content_type = normalized
         LOGGER.info(
             "图片已转为内联数据 %sKB | %s", len(data) // 1024, url[:120]
         )

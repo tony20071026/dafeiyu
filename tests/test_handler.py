@@ -291,6 +291,70 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_implicit_followup_reuses_own_recent_image(self) -> None:
+        class FakeAI:
+            def __init__(self) -> None:
+                self.image_calls: list[tuple[str, ...]] = []
+
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
+                self.image_calls.append(tuple(images))
+                return "这题结果没问题"
+
+        ai = FakeAI()
+        handler = MessageHandler(
+            self.settings, self.api, self.contexts, ai  # type: ignore[arg-type]
+        )
+        await handler.handle(
+            _message(
+                "[图片]",
+                mentioned=True,
+                image_urls=("https://example.com/math.png",),
+            )
+        )
+        await handler.handle(
+            _message("有没有知道为什么绝对值是负的", mentioned=True)
+        )
+        self.assertEqual(
+            ai.image_calls,
+            [
+                ("https://example.com/math.png",),
+                ("https://example.com/math.png",),
+            ],
+        )
+
+    async def test_at_message_with_only_quoted_image_does_not_crash(
+        self,
+    ) -> None:
+        class FakeAI:
+            def __init__(self) -> None:
+                self.image_calls: list[tuple[str, ...]] = []
+
+            async def chat(
+                self, context_text: str, *, images=(), **kwargs
+            ) -> str:
+                self.image_calls.append(tuple(images))
+                return "这张图我看到了"
+
+        ai = FakeAI()
+        handler = MessageHandler(
+            self.settings, self.api, self.contexts, ai  # type: ignore[arg-type]
+        )
+        await handler.handle(
+            _message(
+                "",
+                mentioned=True,
+                quoted_author="某位群友",
+                quoted_content="[图片]",
+                quoted_image_urls=("https://example.com/quoted.png",),
+            )
+        )
+        self.assertEqual(
+            ai.image_calls, [("https://example.com/quoted.png",)]
+        )
+        self.assertEqual(self.api.texts[-1][2], "这张图我看到了")
+
     async def test_quoted_message_is_added_to_ai_context(self) -> None:
         class FakeAI:
             def __init__(self) -> None:

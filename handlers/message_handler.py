@@ -145,7 +145,17 @@ _IMAGE_FOLLOWUP_KEYWORDS = (
     "贴图",
     "梗图",
     "meme",
+    "看这个",
+    "看看这个",
+    "看这张",
+    "这玩意",
+    "这题",
+    "看懂",
+    "答案",
 )
+# A text message right after someone sent an image is usually about that image,
+# even without words like “图”.  This is the window for the same sender.
+_IMAGE_SAME_SENDER_TTL = 180.0
 _IMAGE_FOLLOWUP_TTL = 600.0
 _IMAGE_HISTORY_LIMIT = 6
 _QUOTE_CACHE_LIMIT = 80
@@ -476,10 +486,10 @@ class MessageHandler:
         # router does not need an LLM, but an AI backend can consume context_text
         # without changing the window management or event pipeline.
         LOGGER.debug("dispatch context bytes=%s", len(context_text.encode("utf-8")))
-        text = message.content.strip()
+        text = (message.content or "").strip()
         normalized = text.replace("／", "/")
-        parts = normalized.split(maxsplit=1)
-        command = parts[0].lower()
+        parts = normalized.split(maxsplit=1) if normalized else []
+        command = parts[0].lower() if parts else ""
         argument = parts[1].strip() if len(parts) > 1 else ""
 
         if command == "/ping":
@@ -799,41 +809,47 @@ class MessageHandler:
                 return urls[:limit]
         return ()
 
-    def _images_for_reply(self, message: IncomingMessage) -> tuple[str, ...]:
-        """Attach the most recent images when a text message refers to one.
+    def _followup_images(self, message: IncomingMessage) -> tuple[str, ...]:
+        """Return recent images that a text-only message likely refers to.
 
         QQ only puts ``attachments`` on the message that carried the image, so
-        a follow-up such as “这张图写了啥” would otherwise reach the model
-        without any image at all.
+        every follow-up would otherwise reach the model without any image.  A
+        message from the same sender shortly after their own image is treated
+        as a follow-up even without words like “图” or “这张”.
         """
+
+        history = self._recent_images.get(message.conversation_id)
+        if not history:
+            return ()
+        lowered = (message.content or "").lower()
+        explicit = any(
+            keyword in lowered for keyword in _IMAGE_FOLLOWUP_KEYWORDS
+        )
+        now = time.monotonic()
+        for timestamp, sender, entry_urls in reversed(history):
+            age = now - timestamp
+            if age > _IMAGE_FOLLOWUP_TTL:
+                break
+            if not entry_urls:
+                continue
+            same_sender = bool(sender) and sender == message.sender_name
+            if explicit or (same_sender and age <= _IMAGE_SAME_SENDER_TTL):
+                return tuple(entry_urls[:4])
+        return ()
+
+    def _images_for_reply(self, message: IncomingMessage) -> tuple[str, ...]:
+        """Attach the most recent images when a text message refers to one."""
 
         if message.image_urls:
             return message.image_urls
         if message.quoted_image_urls:
             return message.quoted_image_urls[:4]
-        lowered = message.content.lower()
-        if not any(
-            keyword in lowered for keyword in _IMAGE_FOLLOWUP_KEYWORDS
-        ):
-            return ()
-        history = self._recent_images.get(message.conversation_id)
-        if not history:
-            return ()
-        now = time.monotonic()
-        urls: list[str] = []
-        for timestamp, _sender, entry_urls in reversed(history):
-            if now - timestamp > _IMAGE_FOLLOWUP_TTL:
-                break
-            for url in entry_urls:
-                if url not in urls:
-                    urls.append(url)
-            if len(urls) >= 4:
-                break
-        if urls:
+        images = self._followup_images(message)
+        if images:
             LOGGER.info(
-                "引用最近图片 | %s | %s 张", message.conversation_id, len(urls)
+                "引用最近图片 | %s | %s 张", message.conversation_id, len(images)
             )
-        return tuple(urls[:4])
+        return images
 
     async def _reply_with_interjection(
         self, message: IncomingMessage, context_text: str
@@ -975,10 +991,7 @@ class MessageHandler:
 
         if message.image_urls or message.quoted_image_urls:
             return True
-        lowered = (message.content or "").lower()
-        if not any(keyword in lowered for keyword in _IMAGE_FOLLOWUP_KEYWORDS):
-            return False
-        return bool(self._latest_recent_images(message))
+        return bool(self._followup_images(message))
 
     def _query_mentions_member(self, query: str) -> bool:
         folded = (query or "").casefold()
