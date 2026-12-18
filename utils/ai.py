@@ -17,7 +17,7 @@ from typing import Any, Sequence
 from urllib.parse import urlparse
 
 import aiohttp
-from PIL import Image
+from PIL import Image, ImageOps
 
 from config import Settings
 from utils.gif_frames import sample_gif_frames_bytes
@@ -145,6 +145,11 @@ def _normalize_image_bytes(data: bytes, mime: str) -> tuple[bytes, str] | None:
             )
             if not need_reencode:
                 return data, actual_mime
+            # Phone photos often carry EXIF rotation; without this the
+            # re-encoded image would be sent sideways.
+            image = ImageOps.exif_transpose(image)
+            width, height = image.size
+            scale = min(1.0, _IMAGE_MAX_EDGE / max(width, height))
             if scale < 1.0:
                 image = image.resize(
                     (max(1, int(width * scale)), max(1, int(height * scale))),
